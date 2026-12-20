@@ -55,6 +55,7 @@
 export { AgentInstanceManager } from './agent/instance-manager.js';
 // Client
 export {
+  type AgentPromptOptions,
   getClient,
   init,
   type ManualSpanOptions,
@@ -89,6 +90,17 @@ export {
   type TerminationCallback,
   TerminationMonitor,
 } from './monitoring/termination-monitor.js';
+// Prompt
+export {
+  AgentPrompt,
+  type AgentPromptVersion,
+  type AgentPromptVersionContent,
+  AgentPromptVersionMissingError,
+  type AgentPromptVersionTool,
+  type AgentPromptVersionToolParameter,
+  type ToolDescription,
+  type ToolDescriptionApplier,
+} from './prompt/agent-prompt.js';
 export { buildRuntimeEnvironment, type RuntimeEnvironment } from './runtime-environment.js';
 export {
   type JsonSchema,
@@ -127,6 +139,7 @@ export {
   type AgentInstanceRaiseAlertPayload,
   type AgentInstanceRecordQualityPayload,
   type AgentInstanceRegisterPayload,
+  type AgentInstanceRegisterResponse,
   type AgentInstanceResponse,
   type AgentInstanceStartOptions,
   type AgentInstanceTerminateOptions,

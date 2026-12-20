@@ -29,7 +29,7 @@ export const PACKAGE_CONFIGS: PackageConfig[] = [
     name: '@prefactor/ai',
     path: 'packages/ai',
     entrypoint: './packages/ai/src/index.ts',
-    external: ['@prefactor/core', '@prefactor/pfid'],
+    external: ['@prefactor/core', '@prefactor/pfid', 'ai'],
     generateVersionModule: true,
   },
   {

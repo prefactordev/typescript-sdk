@@ -4,9 +4,15 @@ import { createConfig } from './config.js';
 import type { CoreRuntime } from './create-core.js';
 import { createCore } from './create-core.js';
 import type { TerminationMonitor } from './monitoring/termination-monitor.js';
+import {
+  AgentPrompt,
+  type AgentPromptVersion,
+  AgentPromptVersionMissingError,
+  type ToolDescriptionApplier,
+} from './prompt/agent-prompt.js';
 import type { Tracer } from './tracing/tracer.js';
 import { withSpan as coreWithSpan } from './tracing/with-span.js';
-import { configureLogging } from './utils/logging.js';
+import { configureLogging, getLogger } from './utils/logging.js';
 
 /**
  * Options for creating a manual span around custom code.
@@ -77,7 +83,29 @@ export interface PrefactorProvider<TMiddleware = MiddlewareLike> {
    * @returns Agent schema object, or `undefined` when no default is available.
    */
   getDefaultAgentSchema?: () => Record<string, unknown> | undefined;
+  /**
+   * Returns copies of integration-specific tools with stored descriptions applied.
+   */
+  applyToolDescriptions?: ToolDescriptionApplier;
 }
+
+/**
+ * Options for `PrefactorClient.agentPrompt()`.
+ */
+export interface AgentPromptOptions {
+  /**
+   * Prompts in code, used when the agent is not prompt_managed, when its
+   * prompt version doesn't have them, or when Prefactor can't be reached.
+   * Tools need no fallback: `agentPrompt.tools(tools)` leaves a tool's own
+   * descriptions in place when the prompt version doesn't have them.
+   */
+  fallback?: {
+    systemPrompt?: string;
+    userMessage?: string;
+  };
+}
+
+const logger = getLogger('client');
 
 let prefactorClient: PrefactorClient<MiddlewareLike> | null = null;
 let prefactorInitKey: string | null = null;
@@ -102,6 +130,38 @@ export class PrefactorClient<TMiddleware = MiddlewareLike> {
     this.core = core;
     this.middleware = middleware;
     this.provider = provider;
+  }
+
+  /**
+   * Registers this run with Prefactor and returns the prompts and tool
+   * descriptions it should run with. Call it at the start of each run, before
+   * the first model call.
+   *
+   * For a prompt_managed agent, Prefactor returns the current prompt version
+   * of the agent's deployment and records it on the run, so a new prompt
+   * version applies from the next run. For other agents, only the fallback
+   * prompts are used. When Prefactor can't be reached, the fallback prompts
+   * are used and a warning is logged; the run registers again on its first
+   * model call and may then record a stored prompt version it didn't use.
+   *
+   * @param options - Fallback prompts from code.
+   * @returns The prompts to run with.
+   * @throws {AgentPromptVersionMissingError} When the agent is prompt_managed and its environment has no prompt version.
+   */
+  async agentPrompt(options: AgentPromptOptions = {}): Promise<AgentPrompt> {
+    const fallback = options.fallback ?? {};
+    let promptVersion: AgentPromptVersion | null = null;
+    try {
+      promptVersion = await this.core.agentManager.registerInstance();
+    } catch (error) {
+      if (error instanceof AgentPromptVersionMissingError) {
+        throw error;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      logger.warn(`Could not load the agent prompt from Prefactor; using the fallback. ${message}`);
+    }
+
+    return new AgentPrompt(promptVersion, fallback, this.provider.applyToolDescriptions);
   }
 
   /**

@@ -1,3 +1,4 @@
+import type { AgentPromptVersion } from '../prompt/agent-prompt.js';
 import type { AgentInstanceOptions, Transport } from '../transport/http.js';
 
 export type AgentInstanceManagerOptions = {
@@ -84,6 +85,20 @@ export class AgentInstanceManager {
 
   getAgentInstanceId(): string | null {
     return this.transport.getAgentInstanceId();
+  }
+
+  /**
+   * Registers the next agent instance, if it is not registered yet, and
+   * returns the prompt version Prefactor gave it. Returns `null` when the
+   * agent is not prompt_managed or the transport can't register on its own.
+   *
+   * @throws {AgentPromptVersionMissingError} When the agent is prompt_managed and its environment has no prompt version.
+   */
+  async registerInstance(): Promise<AgentPromptVersion | null> {
+    if (!this.transport.registerAgentInstance) {
+      return null;
+    }
+    return this.transport.registerAgentInstance();
   }
 }
 

@@ -5,9 +5,15 @@ import type {
   PrefactorTransportOperation,
 } from '../errors.js';
 import { PrefactorFatalError, PrefactorShutdownError } from '../errors.js';
+import {
+  type AgentPromptVersion,
+  parseAgentPromptVersion,
+  promptVersionMissingError,
+} from '../prompt/agent-prompt.js';
 import type {
   AgentFinishAction,
   AgentRecordQualityAction,
+  AgentRegisterAction,
   AgentStartAction,
   SpanEndAction,
   SpanFinishAction,
@@ -112,6 +118,13 @@ export interface Transport {
   getHttpRequester(): HttpRequester;
 
   validateToken(): Promise<void>;
+
+  /**
+   * Registers the next agent instance, if it is not registered yet, and
+   * returns the prompt version Prefactor gave it. Queued behind earlier work,
+   * so a run finished just before gets its own instance.
+   */
+  registerAgentInstance?(): Promise<AgentPromptVersion | null>;
 }
 
 export type FinishSpanOptions = {
@@ -148,6 +161,7 @@ export class HttpTransport implements Transport {
   private agentInstanceId: string | null = null;
   private currentAgentRegisterIdempotencyKey: string | null = null;
   private agentPurpose: 'live' | 'smoke_test' | 'eval' | undefined;
+  private agentPromptVersion: AgentPromptVersion | null = null;
   private spanIdMap = new Map<string, string>();
   private pendingFinishes = new Map<string, SpanFinishAction>();
   private pendingChildren = new Map<string, SpanEndAction[]>();
@@ -199,6 +213,7 @@ export class HttpTransport implements Transport {
       this.requiresNewAgentIdentifier = true;
       this.previousAgentIdentifier = this.latestAgentIdentifier ?? this.config.agentIdentifier;
       this.agentInstanceId = null;
+      this.agentPromptVersion = null;
       this.currentAgentRegisterIdempotencyKey = null;
       this.cancelScheduledRetriesForOperation('agent_start');
       this.clearTransientFailuresForOperation('agent_start');
@@ -300,6 +315,20 @@ export class HttpTransport implements Transport {
 
   getAgentInstanceId(): string | null {
     return this.agentInstanceId;
+  }
+
+  /**
+   * Registers the next agent instance, if it is not registered yet, and
+   * returns the prompt version Prefactor gave it, or `null` when the agent is
+   * not prompt_managed.
+   *
+   * @throws {AgentPromptVersionMissingError} When the agent is prompt_managed and its environment has no prompt version.
+   */
+  async registerAgentInstance(): Promise<AgentPromptVersion | null> {
+    this.assertUsable('agent_register');
+    return new Promise<AgentPromptVersion | null>((resolve, reject) => {
+      this.enqueue({ type: 'agent_register', resolve, reject });
+    });
   }
 
   getHttpRequester(): HttpRequester {
@@ -422,10 +451,16 @@ export class HttpTransport implements Transport {
     // Once the transport is fatal, queued follow-up work should be ignored rather than
     // generating secondary partial-telemetry noise.
     if (this.fatalError) {
+      if (action.type === 'agent_register') {
+        action.reject(this.fatalError);
+      }
       return;
     }
 
     switch (action.type) {
+      case 'agent_register':
+        await this.processAgentRegister(action);
+        return;
       case 'agent_start':
         await this.processAgentStart(action);
         return;
@@ -458,6 +493,16 @@ export class HttpTransport implements Transport {
       this.recordActionSuccess(action);
     } catch (error) {
       this.handleActionError('agent_start', action, error);
+    }
+  }
+
+  private async processAgentRegister(action: AgentRegisterAction): Promise<void> {
+    try {
+      await this.ensureAgentRegistered();
+      action.resolve(this.agentPromptVersion);
+    } catch (error) {
+      // The agent_start that follows registers again and handles failures as usual.
+      action.reject(promptVersionMissingError(error) ?? error);
     }
   }
 
@@ -948,7 +993,21 @@ export class HttpTransport implements Transport {
       );
     }
 
+    const agentPromptVersion = parseAgentPromptVersion(data.agent_prompt_version);
+    if (agentPromptVersion === undefined) {
+      throw new PrefactorFatalError(
+        'contract',
+        'Prefactor agent registration response had an unreadable agent_prompt_version.',
+        {
+          operation: 'agent_register',
+          responseBody: data,
+          consecutiveFailures: 1,
+        }
+      );
+    }
+
     this.agentInstanceId = backendAgentInstanceId;
+    this.agentPromptVersion = agentPromptVersion;
     this.currentAgentRegisterIdempotencyKey = null;
   }
 
@@ -1007,6 +1066,7 @@ export class HttpTransport implements Transport {
     }
 
     this.agentInstanceId = null;
+    this.agentPromptVersion = null;
     this.currentAgentRegisterIdempotencyKey = null;
   }
 
@@ -1138,6 +1198,8 @@ function createActionIdempotencyKey(): string {
 
 function operationForAction(action: TransportAction): PrefactorTransportOperation {
   switch (action.type) {
+    case 'agent_register':
+      return 'agent_register';
     case 'agent_start':
       return 'agent_start';
     case 'agent_finish':

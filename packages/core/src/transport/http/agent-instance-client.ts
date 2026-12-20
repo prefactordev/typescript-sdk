@@ -31,6 +31,11 @@ export type AgentInstanceResponse = {
   };
 };
 
+export type AgentInstanceRegisterResponse = AgentInstanceResponse & {
+  /** Prompt version the instance must use. Null when the agent is not prompt_managed. */
+  agent_prompt_version?: unknown;
+};
+
 export type AgentInstanceStartOptions = {
   timestamp?: string;
   idempotency_key?: string;
@@ -78,7 +83,7 @@ export type AlertResponse = {
 export class AgentInstanceClient {
   constructor(private readonly httpClient: HttpRequester) {}
 
-  register(payload: AgentInstanceRegisterPayload): Promise<AgentInstanceResponse> {
+  register(payload: AgentInstanceRegisterPayload): Promise<AgentInstanceRegisterResponse> {
     return this.httpClient.request('/api/v1/agent_instance/register', {
       method: 'POST',
       body: { ...payload, idempotency_key: ensureIdempotencyKey(payload.idempotency_key) },

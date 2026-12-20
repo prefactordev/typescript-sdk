@@ -315,3 +315,73 @@ describe('PrefactorClient finishCurrentRun', () => {
     expect(calls).toEqual(['provider-reset', 'monitor-reset']);
   });
 });
+
+describe('PrefactorClient.agentPrompt', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(async () => {
+    globalThis.fetch = originalFetch;
+    await getClient()
+      ?.shutdown()
+      .catch(() => {});
+  });
+
+  test('returns the stored prompt from registration and the fallback for the rest', async () => {
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          status: 'success',
+          details: { id: 'instance-1' },
+          agent_prompt_version: {
+            id: 'apv-1',
+            agent_id: 'agent-1',
+            version_number: 2,
+            content_sha256: 'hash',
+            content: { system_prompt: 'Stored system prompt.' },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )) as unknown as typeof fetch;
+
+    const client = init({
+      provider: new TestProvider({ name: 'prompt' }),
+      httpConfig: {
+        apiUrl: 'https://example.com',
+        apiToken: 'token',
+        agentIdentifier: '1.0.0',
+      },
+    });
+
+    const prompt = await client.agentPrompt({
+      fallback: { systemPrompt: 'Code system prompt.', userMessage: 'Code user message.' },
+    });
+
+    expect([
+      prompt.promptVersionId,
+      prompt.versionNumber,
+      prompt.systemPrompt,
+      prompt.userMessage,
+    ]).toEqual(['apv-1', 2, 'Stored system prompt.', 'Code user message.']);
+  });
+
+  test('uses the fallback when Prefactor fails for another reason', async () => {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ status: 'error', code: 'unexpected', message: 'boom' }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      })) as unknown as typeof fetch;
+
+    const client = init({
+      provider: new TestProvider({ name: 'prompt-fallback' }),
+      httpConfig: {
+        apiUrl: 'https://example.com',
+        apiToken: 'token',
+        agentIdentifier: '1.0.0',
+      },
+    });
+
+    const prompt = await client.agentPrompt({ fallback: { systemPrompt: 'Code system prompt.' } });
+
+    expect([prompt.promptVersionId, prompt.systemPrompt]).toEqual([null, 'Code system prompt.']);
+  });
+});

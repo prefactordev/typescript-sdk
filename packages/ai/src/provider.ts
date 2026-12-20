@@ -1,9 +1,16 @@
-import type { AgentInstanceManager, Config, PrefactorProvider, Tracer } from '@prefactor/core';
+import type {
+  AgentInstanceManager,
+  Config,
+  PrefactorProvider,
+  ToolDescription,
+  Tracer,
+} from '@prefactor/core';
 import { createPrefactorMiddleware } from './middleware.js';
 import {
   DEFAULT_AI_AGENT_SCHEMA as DEFAULT_AI_AGENT_SCHEMA_BASE,
   normalizeAgentSchema,
 } from './schema.js';
+import { applyAiToolDescriptions } from './tool-descriptions.js';
 import type { LanguageModelMiddleware, MiddlewareConfig } from './types.js';
 import { PACKAGE_NAME, PACKAGE_VERSION } from './version.js';
 
@@ -72,6 +79,13 @@ export class PrefactorAISDK implements PrefactorProvider<LanguageModelMiddleware
     const normalizedSchema = normalizeAgentSchema(agentSchema);
     this.toolSpanTypes = normalizedSchema.toolSpanTypes;
     return normalizedSchema.agentSchema;
+  }
+
+  applyToolDescriptions<TTools>(
+    tools: TTools,
+    descriptions: Record<string, ToolDescription>
+  ): TTools {
+    return applyAiToolDescriptions(tools, descriptions);
   }
 
   getDefaultAgentSchema(): Record<string, unknown> | undefined {
