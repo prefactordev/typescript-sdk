@@ -5,6 +5,7 @@ import {
   AgentPromptVersionMissingError,
   parseAgentPromptVersion,
 } from '../../src/prompt/agent-prompt.js';
+import { HttpClientError } from '../../src/transport/http/http-client.js';
 import { HttpTransport } from '../../src/transport/http.js';
 
 const PROMPT_VERSION_JSON = {
@@ -195,7 +196,10 @@ describe('HttpTransport.registerAgentInstance', () => {
       'The agent is prompt_managed but has no prompt version in this environment. ' +
       'Set one with agent_prompt_versions/create or agent_deployments/set_prompt_version.';
     globalThis.fetch = (async () =>
-      json({ status: 'error', code: 'invalid_value', message }, 422)) as unknown as typeof fetch;
+      json(
+        { status: 'error', code: 'agent_prompt_version_missing', message },
+        400
+      )) as unknown as typeof fetch;
 
     const transport = new HttpTransport(createConfig());
     const result = await transport.registerAgentInstance().catch((error: unknown) => error);
@@ -205,5 +209,23 @@ describe('HttpTransport.registerAgentInstance', () => {
       true,
       `Prefactor did not register the run: ${message}`,
     ]);
+  });
+
+  test('leaves other invalid_value errors as API errors, whatever their message', async () => {
+    const message =
+      'The agent is prompt_managed but has no prompt version in this environment. ' +
+      'Set one with agent_prompt_versions/create or agent_deployments/set_prompt_version.';
+    globalThis.fetch = (async () =>
+      json({ status: 'error', code: 'invalid_value', message }, 400)) as unknown as typeof fetch;
+
+    const transport = new HttpTransport(createConfig());
+    const result = await transport.registerAgentInstance().catch((error: unknown) => error);
+    await transport.close();
+
+    expect([
+      result instanceof AgentPromptVersionMissingError,
+      result instanceof HttpClientError,
+      (result as HttpClientError).status,
+    ]).toEqual([false, true, 400]);
   });
 });

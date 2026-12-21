@@ -144,7 +144,9 @@ export function parseAgentPromptVersion(value: unknown): AgentPromptVersion | nu
 /**
  * Returns an `AgentPromptVersionMissingError` when `error` is Prefactor
  * refusing to register a run of a prompt_managed agent that has no prompt
- * version in its environment, and otherwise `null`.
+ * version in its environment, and otherwise `null`. Only the
+ * `agent_prompt_version_missing` error code counts; the message text isn't
+ * checked because it may change.
  */
 export function promptVersionMissingError(error: unknown): AgentPromptVersionMissingError | null {
   if (!(error instanceof HttpClientError) || !isRecord(error.responseBody)) {
@@ -152,11 +154,12 @@ export function promptVersionMissingError(error: unknown): AgentPromptVersionMis
   }
 
   const { code, message } = error.responseBody;
-  if (code !== 'invalid_value' || typeof message !== 'string' || !message.includes('prompt')) {
+  if (code !== 'agent_prompt_version_missing') {
     return null;
   }
 
-  return new AgentPromptVersionMissingError(`Prefactor did not register the run: ${message}`, {
+  const detail = typeof message === 'string' ? message : 'the agent has no prompt version';
+  return new AgentPromptVersionMissingError(`Prefactor did not register the run: ${detail}`, {
     responseBody: error.responseBody,
     cause: error,
   });
