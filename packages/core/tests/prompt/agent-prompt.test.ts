@@ -385,3 +385,70 @@ describe('HttpTransport execution mode', () => {
     ]);
   });
 });
+
+describe('HttpTransport finishing runs', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  function recordPaths(): string[] {
+    const paths: string[] = [];
+    let registrations = 0;
+    globalThis.fetch = (async (url) => {
+      const path = String(url).replace('https://example.com/api/v1', '');
+      paths.push(path);
+      if (path.endsWith('/agent_instance/register')) {
+        registrations += 1;
+        return json({
+          status: 'success',
+          details: { id: `instance-${registrations}` },
+          agent_prompt_version: null,
+        });
+      }
+      return json({ status: 'success', details: { id: `span-${paths.length}` } });
+    }) as unknown as typeof fetch;
+    return paths;
+  }
+
+  test('finishes each run that a span registered', async () => {
+    const paths = recordPaths();
+
+    const transport = new HttpTransport(createConfig());
+    transport.emit(createSpan('span-1'));
+    transport.finishAgentInstance();
+    transport.emit(createSpan('span-2'));
+    transport.finishAgentInstance();
+    await transport.close();
+
+    expect(paths.filter((path) => path.startsWith('/agent_instance/'))).toEqual([
+      '/agent_instance/register',
+      '/agent_instance/instance-1/finish',
+      '/agent_instance/register',
+      '/agent_instance/instance-2/finish',
+    ]);
+  });
+
+  test('finishes a run whose registration is still queued', async () => {
+    const paths = recordPaths();
+
+    const transport = new HttpTransport(createConfig());
+    const registered = transport.registerAgentInstance();
+    transport.finishAgentInstance();
+    await registered;
+    await transport.close();
+
+    expect(paths).toEqual(['/agent_instance/register', '/agent_instance/instance-1/finish']);
+  });
+
+  test('sends nothing when asked to finish without a run', async () => {
+    const paths = recordPaths();
+
+    const transport = new HttpTransport(createConfig());
+    transport.finishAgentInstance();
+    await transport.close();
+
+    expect(paths).toEqual([]);
+  });
+});

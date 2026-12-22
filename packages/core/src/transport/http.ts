@@ -97,6 +97,10 @@ export interface Transport {
 
   startAgentInstance(options?: AgentInstanceOptions): void;
 
+  /**
+   * Finishes the current run's agent instance. Does nothing when no register,
+   * start or span was queued since the last finish.
+   */
   finishAgentInstance(): void;
 
   /**
@@ -160,8 +164,11 @@ export class HttpTransport implements Transport {
   private schemaRevision = 0;
   private agentInstanceId: string | null = null;
   private agentInstanceStarted = false;
-  /** True from a queued finish until the next start or register is queued. */
-  private agentFinishQueued = false;
+  /**
+   * True from a queued register, start or span until the next queued finish.
+   * A finish is queued only while it is true, so each run gets one finish.
+   */
+  private agentRunQueued = false;
   private currentAgentRegisterIdempotencyKey: string | null = null;
   private agentPurpose: 'live' | 'smoke_test' | 'eval' | undefined;
   private agentPromptVersion: AgentPromptVersion | null = null;
@@ -234,7 +241,7 @@ export class HttpTransport implements Transport {
     this.assertUsable('agent_start');
     this.assertSchemaIdentifier(options?.agentIdentifier);
     this.latestAgentIdentifier = options?.agentIdentifier ?? this.latestAgentIdentifier;
-    this.agentFinishQueued = false;
+    this.agentRunQueued = true;
     this.enqueue({
       type: 'agent_start',
       options,
@@ -250,11 +257,12 @@ export class HttpTransport implements Transport {
     }
 
     this.assertUsable('agent_finish');
-    // A second finish before the next run would find no instance to finish.
-    if (this.agentFinishQueued) {
+    // Without a queued run there is no instance to finish, or a finish is
+    // already queued for it.
+    if (!this.agentRunQueued) {
       return;
     }
-    this.agentFinishQueued = true;
+    this.agentRunQueued = false;
     this.enqueue({
       type: 'agent_finish',
       idempotencyKey: createActionIdempotencyKey(),
@@ -287,6 +295,8 @@ export class HttpTransport implements Transport {
 
   emit(span: Span): void {
     this.assertUsable('span_create');
+    // A span registers an instance when there isn't one, so it needs a finish.
+    this.agentRunQueued = true;
     this.enqueue({
       type: 'span_end',
       span,
@@ -337,7 +347,7 @@ export class HttpTransport implements Transport {
    */
   async registerAgentInstance(): Promise<AgentPromptVersion | null> {
     this.assertUsable('agent_register');
-    this.agentFinishQueued = false;
+    this.agentRunQueued = true;
     return new Promise<AgentPromptVersion | null>((resolve, reject) => {
       this.enqueue({ type: 'agent_register', resolve, reject });
     });
