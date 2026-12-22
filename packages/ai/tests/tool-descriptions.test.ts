@@ -58,4 +58,28 @@ describe('applyAiToolDescriptions', () => {
 
     expect(applied.detectBlocked).toBe(detectBlocked);
   });
+
+  test('handles tools and parameters named like Object.prototype members', async () => {
+    const constructorTool = tool({
+      description: 'Builds things.',
+      inputSchema: zodSchema(z.object({ toString: z.string().describe('Code text') })),
+      execute: async () => 'ok',
+    });
+    const codeTools = { constructor: constructorTool, toString: detectBlocked };
+
+    const unchanged = applyAiToolDescriptions(codeTools, {});
+    const applied = applyAiToolDescriptions(codeTools, {
+      constructor: { description: 'Stored.', parameters: {} },
+    });
+    const json = (await asSchema(applied.constructor.inputSchema).jsonSchema) as {
+      properties: Record<string, { description?: unknown }>;
+    };
+
+    expect([
+      unchanged.constructor,
+      unchanged.toString,
+      applied.constructor.description,
+      json.properties.toString?.description,
+    ]).toEqual([constructorTool, detectBlocked, 'Stored.', 'Code text']);
+  });
 });

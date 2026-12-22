@@ -244,9 +244,10 @@ function parseNamed(value: unknown): { name: string; description?: string } | nu
 }
 
 function toolDescriptions(tools: AgentPromptVersionTool[]): Record<string, ToolDescription> {
-  const descriptions: Record<string, ToolDescription> = {};
+  // Null-prototype maps, so names such as `constructor` or `__proto__` are plain keys.
+  const descriptions: Record<string, ToolDescription> = Object.create(null);
   for (const tool of tools) {
-    const parameters: Record<string, string> = {};
+    const parameters: Record<string, string> = Object.create(null);
     for (const parameter of tool.parameters) {
       if (parameter.description !== undefined) {
         parameters[parameter.name] = parameter.description;

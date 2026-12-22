@@ -122,6 +122,24 @@ describe('AgentPrompt', () => {
     ]).toEqual([null, null, null, {}, tools]);
   });
 
+  test('keys tool descriptions by name without Object.prototype members', () => {
+    const prompt = new AgentPrompt(
+      {
+        ...PROMPT_VERSION,
+        content: {
+          tools: [{ name: 'constructor', parameters: [{ name: '__proto__', description: 'P' }] }],
+        },
+      },
+      undefined
+    );
+
+    expect([
+      Object.keys(prompt.toolDescriptions),
+      Object.keys(prompt.toolDescriptions.constructor?.parameters ?? {}),
+      'toString' in prompt.toolDescriptions,
+    ]).toEqual([['constructor'], ['__proto__'], false]);
+  });
+
   test('refuses tools when the integration cannot apply them', () => {
     const prompt = new AgentPrompt(PROMPT_VERSION, undefined);
 

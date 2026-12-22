@@ -26,7 +26,7 @@ export function applyAiToolDescriptions<TTools>(
 
   const result: JsonObject = {};
   for (const [name, tool] of Object.entries(tools)) {
-    const description = descriptions[name];
+    const description = ownValue(descriptions, name);
     result[name] = isRecord(tool) && description ? applyDescription(tool, description) : tool;
   }
 
@@ -70,12 +70,17 @@ export function mergeParameterDescriptions(
 
   const properties: JsonObject = {};
   for (const [name, property] of Object.entries(schema.properties)) {
-    const description = parameters[name];
+    const description = ownValue(parameters, name);
     properties[name] =
       isRecord(property) && description !== undefined ? { ...property, description } : property;
   }
 
   return { ...schema, properties };
+}
+
+/** Reads an own property only, so names such as `constructor` don't match Object.prototype. */
+function ownValue<T>(record: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
 function isRecord(value: unknown): value is JsonObject {
