@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
-import { getClient, init } from '@prefactor/core';
+import { AgentPromptVersionMissingError, getClient, init } from '@prefactor/core';
 import { PrefactorAISDK } from '../src/provider.js';
 
 type WrapGenerate = (options: {
@@ -8,9 +8,9 @@ type WrapGenerate = (options: {
   params: Record<string, unknown>;
 }) => Promise<Record<string, unknown>>;
 
-function json(body: unknown): Response {
+function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
-    status: 200,
+    status,
     headers: { 'Content-Type': 'application/json' },
   });
 }
@@ -185,6 +185,72 @@ describe('agentPrompt with PrefactorAISDK', () => {
         ['/api/v1/agent_instance/instance-2/finish', 'cancelled'],
       ],
     ]);
+  });
+
+  test("runs without recording the run when the app catches agentPrompt()'s error", async () => {
+    const paths: string[] = [];
+    let hasPromptVersion = false;
+    globalThis.fetch = (async (url) => {
+      const path = String(url).replace('https://example.com', '');
+      paths.push(path);
+      if (path.endsWith('/agent_instance/register')) {
+        return hasPromptVersion
+          ? json({
+              status: 'success',
+              details: { id: 'instance-2' },
+              agent_prompt_version: promptVersion(2),
+            })
+          : json({ status: 'error', code: 'agent_prompt_version_missing', message: 'None.' }, 400);
+      }
+      return json({ status: 'success', details: { id: 'span-1' } });
+    }) as unknown as typeof fetch;
+    const fatalErrors: unknown[] = [];
+    const warnSpy = spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      const client = init({
+        provider: new PrefactorAISDK(),
+        httpConfig: {
+          apiUrl: 'https://example.com',
+          apiToken: 'token',
+          agentIdentifier: '1.0.0',
+          executionMode: 'prompt_managed',
+        },
+        failureHandling: { onFatalError: (error) => fatalErrors.push(error) },
+      });
+      const wrapGenerate = (client.getMiddleware() as { wrapGenerate: WrapGenerate }).wrapGenerate;
+
+      const failure = await client.agentPrompt().catch((error: unknown) => error);
+      const output = await wrapGenerate({
+        doGenerate: async () => ({ finishReason: 'stop', text: 'ran anyway' }),
+        model: { provider: 'test', modelId: 'test-model' },
+        params: {},
+      });
+      client.finishCurrentRun();
+      hasPromptVersion = true;
+      const next = await client.agentPrompt();
+      await client.shutdown();
+
+      expect([
+        failure instanceof AgentPromptVersionMissingError,
+        output.text,
+        next.systemPrompt,
+        fatalErrors,
+        paths.filter((path) => path.includes('/agent_instance/') || path.includes('/agent_spans')),
+      ]).toEqual([
+        true,
+        'ran anyway',
+        'Prompt 2.',
+        [],
+        [
+          '/api/v1/agent_instance/register',
+          '/api/v1/agent_instance/register',
+          '/api/v1/agent_instance/instance-2/finish',
+        ],
+      ]);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   test('finishes the instance once when a model call fails before finishCurrentRun()', async () => {

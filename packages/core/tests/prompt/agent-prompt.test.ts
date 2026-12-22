@@ -452,3 +452,109 @@ describe('HttpTransport finishing runs', () => {
     expect(paths).toEqual([]);
   });
 });
+
+describe('HttpTransport run after a failed registerAgentInstance()', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  async function runAfterFailedRegister(failRegister: () => Response): Promise<{
+    paths: string[];
+    registerKeys: unknown[];
+    fatalErrors: unknown[];
+    healthAfterRun: string;
+    secondPrompt: unknown;
+    closeError: unknown;
+  }> {
+    const paths: string[] = [];
+    const registerKeys: unknown[] = [];
+    let failing = true;
+    globalThis.fetch = (async (url, init) => {
+      const path = String(url).replace('https://example.com/api/v1', '');
+      paths.push(path);
+      if (path.endsWith('/agent_instance/register')) {
+        registerKeys.push(JSON.parse(String(init?.body)).idempotency_key);
+        return failing
+          ? failRegister()
+          : json({
+              status: 'success',
+              details: { id: 'instance-2' },
+              agent_prompt_version: PROMPT_VERSION_JSON,
+            });
+      }
+      return json({ status: 'success', details: { id: 'span-backend' } });
+    }) as unknown as typeof fetch;
+    const fatalErrors: unknown[] = [];
+    const warnSpy = spyOn(console, 'warn').mockImplementation(() => {});
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const transport = new HttpTransport(createConfig(), {
+        failureHandling: { onFatalError: (error) => fatalErrors.push(error) },
+      });
+      await transport.registerAgentInstance().catch(() => {});
+      transport.startAgentInstance();
+      transport.emit(createSpan('span-1'));
+      transport.finishSpan('span-1', 1_700_000_001_000);
+      transport.recordQuality({ name: 'quality', payload: { score: 1 } });
+      transport.finishAgentInstance();
+      // Let the queue send the run's actions while Prefactor still fails.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      failing = false;
+      const secondPrompt = await transport.registerAgentInstance().catch((error: unknown) => error);
+      const healthAfterRun = transport.getHealthState();
+      const closeError = await transport.close().then(
+        () => null,
+        (error: unknown) => error
+      );
+      return { paths, registerKeys, fatalErrors, healthAfterRun, secondPrompt, closeError };
+    } finally {
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  }
+
+  test("doesn't record the run or fail when the prompt version is missing", async () => {
+    const result = await runAfterFailedRegister(() =>
+      json({ status: 'error', code: 'agent_prompt_version_missing', message: 'None.' }, 400)
+    );
+
+    expect([
+      result.paths,
+      result.fatalErrors,
+      result.healthAfterRun,
+      result.secondPrompt,
+      result.closeError,
+      result.registerKeys[0] !== result.registerKeys[1],
+    ]).toEqual([
+      ['/agent_instance/register', '/agent_instance/register'],
+      [],
+      'healthy',
+      PROMPT_VERSION,
+      null,
+      true,
+    ]);
+  });
+
+  test("doesn't record the run or fail when Prefactor can't be reached", async () => {
+    const result = await runAfterFailedRegister(() => {
+      throw new TypeError('fetch failed');
+    });
+
+    expect([
+      result.paths,
+      result.fatalErrors,
+      result.healthAfterRun,
+      result.secondPrompt,
+      result.closeError,
+    ]).toEqual([
+      ['/agent_instance/register', '/agent_instance/register'],
+      [],
+      'healthy',
+      PROMPT_VERSION,
+      null,
+    ]);
+  });
+});

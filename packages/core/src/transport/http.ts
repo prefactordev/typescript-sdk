@@ -169,6 +169,12 @@ export class HttpTransport implements Transport {
    * A finish is queued only while it is true, so each run gets one finish.
    */
   private agentRunQueued = false;
+  /**
+   * True after `registerAgentInstance()` failed, until the run's finish or the
+   * next registration. The run's start, spans and quality are dropped.
+   */
+  private agentRunUntraced = false;
+  private readonly untracedSpanIds = new Set<string>();
   private currentAgentRegisterIdempotencyKey: string | null = null;
   private agentPurpose: 'live' | 'smoke_test' | 'eval' | undefined;
   private agentPromptVersion: AgentPromptVersion | null = null;
@@ -426,6 +432,7 @@ export class HttpTransport implements Transport {
 
     this.pendingFinishes.clear();
     this.pendingChildren.clear();
+    this.untracedSpanIds.clear();
 
     if (
       details.droppedAfterClose > 0 ||
@@ -502,6 +509,11 @@ export class HttpTransport implements Transport {
   };
 
   private async processAgentStart(action: AgentStartAction): Promise<void> {
+    if (this.agentRunUntraced) {
+      this.recordActionSuccess(action);
+      return;
+    }
+
     if (this.isStaleAgentStartAction(action)) {
       logger.warn(
         `Dropping stale agent_start action for schema revision ${action.schemaRevision}; current revision is ${this.schemaRevision}`
@@ -519,16 +531,28 @@ export class HttpTransport implements Transport {
   }
 
   private async processAgentRegister(action: AgentRegisterAction): Promise<void> {
+    this.agentRunUntraced = false;
     try {
       await this.ensureAgentRegistered();
       action.resolve(this.agentPromptVersion);
     } catch (error) {
-      // The agent_start that follows registers again and handles failures as usual.
+      // An app may catch the error and run anyway. Registering again for that
+      // run would most likely fail the same way and make the transport fatal,
+      // so the run isn't recorded. The next registration uses a new key.
+      this.agentRunUntraced = true;
+      this.currentAgentRegisterIdempotencyKey = null;
+      logger.warn('Prefactor could not register this run, so it will not record it.');
       action.reject(promptVersionMissingError(error) ?? error);
     }
   }
 
   private async processAgentFinish(action: AgentFinishAction): Promise<void> {
+    if (this.agentRunUntraced) {
+      this.agentRunUntraced = false;
+      this.recordActionSuccess(action);
+      return;
+    }
+
     try {
       await this.finishAgentInstanceHttp(action);
       this.recordActionSuccess(action);
@@ -538,6 +562,11 @@ export class HttpTransport implements Transport {
   }
 
   private async processAgentRecordQuality(action: AgentRecordQualityAction): Promise<void> {
+    if (this.agentRunUntraced) {
+      this.recordActionSuccess(action);
+      return;
+    }
+
     try {
       await this.recordQualityHttp(action);
       this.recordActionSuccess(action);
@@ -555,6 +584,10 @@ export class HttpTransport implements Transport {
   }
 
   private async processSpanFinish(action: SpanFinishAction): Promise<void> {
+    if (this.untracedSpanIds.delete(action.spanId)) {
+      return;
+    }
+
     if (!this.spanIdMap.has(action.spanId)) {
       this.pendingFinishes.set(action.spanId, action);
       return;
@@ -1148,6 +1181,17 @@ export class HttpTransport implements Transport {
   }
 
   private async sendSpan(action: SpanEndAction): Promise<void> {
+    const { spanId, parentSpanId } = action.span;
+    if (
+      (!this.agentInstanceId && this.agentRunUntraced) ||
+      (parentSpanId && this.untracedSpanIds.has(parentSpanId))
+    ) {
+      // Remembered so the span's finish and its children are dropped too.
+      this.untracedSpanIds.add(spanId);
+      this.pendingFinishes.delete(spanId);
+      return;
+    }
+
     if (!this.agentInstanceId) {
       try {
         await this.ensureAgentRegistered();
