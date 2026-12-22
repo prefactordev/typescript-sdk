@@ -61,11 +61,19 @@ export class PrefactorAISDK implements PrefactorProvider<LanguageModelMiddleware
     });
   }
 
-  shutdown(): void {
+  /**
+   * Finishes the current agent instance, if one started, so the next model
+   * call starts a new one. Called by `PrefactorClient.finishCurrentRun()`.
+   */
+  resetForNextRun(): void {
     if (this.agentLifecycle?.started) {
       this.agentManager?.finishInstance();
       this.agentLifecycle.started = false;
     }
+  }
+
+  shutdown(): void {
+    this.resetForNextRun();
 
     this.agentManager = null;
     this.agentLifecycle = null;

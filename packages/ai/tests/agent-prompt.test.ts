@@ -1,0 +1,93 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { getClient, init } from '@prefactor/core';
+import { PrefactorAISDK } from '../src/provider.js';
+
+type WrapGenerate = (options: {
+  doGenerate: () => Promise<Record<string, unknown>>;
+  model: Record<string, unknown>;
+  params: Record<string, unknown>;
+}) => Promise<Record<string, unknown>>;
+
+function json(body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function promptVersion(versionNumber: number): Record<string, unknown> {
+  return {
+    id: `apv-${versionNumber}`,
+    agent_id: 'agent-1',
+    version_number: versionNumber,
+    content_sha256: `hash-${versionNumber}`,
+    content: { system_prompt: `Prompt ${versionNumber}.` },
+  };
+}
+
+describe('agentPrompt with PrefactorAISDK', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(async () => {
+    globalThis.fetch = originalFetch;
+    await getClient()
+      ?.shutdown()
+      .catch(() => {});
+  });
+
+  test('starts a new instance with the newer prompt version after finishCurrentRun()', async () => {
+    const paths: string[] = [];
+    let registrations = 0;
+    globalThis.fetch = (async (url) => {
+      const path = String(url).replace('https://example.com', '');
+      paths.push(path);
+      if (path.endsWith('/agent_instance/register')) {
+        registrations += 1;
+        return json({
+          status: 'success',
+          details: { id: `instance-${registrations}` },
+          agent_prompt_version: promptVersion(registrations),
+        });
+      }
+      return json({ status: 'success', details: { id: 'span-1' } });
+    }) as unknown as typeof fetch;
+
+    const client = init({
+      provider: new PrefactorAISDK(),
+      httpConfig: { apiUrl: 'https://example.com', apiToken: 'token', agentIdentifier: '1.0.0' },
+    });
+    const wrapGenerate = (client.getMiddleware() as { wrapGenerate: WrapGenerate }).wrapGenerate;
+    const callModel = () =>
+      wrapGenerate({
+        doGenerate: async () => ({ finishReason: 'stop', text: 'ok' }),
+        model: { provider: 'test', modelId: 'test-model' },
+        params: {},
+      });
+
+    const first = await client.agentPrompt();
+    await callModel();
+    client.finishCurrentRun();
+    const second = await client.agentPrompt();
+    await callModel();
+    await client.shutdown();
+
+    expect([
+      first.systemPrompt,
+      second.systemPrompt,
+      paths.filter((path) =>
+        /\/agent_instance\/(register|instance-\d+\/(start|finish))$/.test(path)
+      ),
+    ]).toEqual([
+      'Prompt 1.',
+      'Prompt 2.',
+      [
+        '/api/v1/agent_instance/register',
+        '/api/v1/agent_instance/instance-1/start',
+        '/api/v1/agent_instance/instance-1/finish',
+        '/api/v1/agent_instance/register',
+        '/api/v1/agent_instance/instance-2/start',
+        '/api/v1/agent_instance/instance-2/finish',
+      ],
+    ]);
+  });
+});
