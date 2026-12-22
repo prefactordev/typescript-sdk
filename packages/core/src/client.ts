@@ -6,13 +6,13 @@ import { createCore } from './create-core.js';
 import type { TerminationMonitor } from './monitoring/termination-monitor.js';
 import {
   AgentPrompt,
-  type AgentPromptVersion,
+  AgentPromptLoadError,
   AgentPromptVersionMissingError,
   type ToolDescriptionApplier,
 } from './prompt/agent-prompt.js';
 import type { Tracer } from './tracing/tracer.js';
 import { withSpan as coreWithSpan } from './tracing/with-span.js';
-import { configureLogging, getLogger } from './utils/logging.js';
+import { configureLogging } from './utils/logging.js';
 
 /**
  * Options for creating a manual span around custom code.
@@ -89,24 +89,6 @@ export interface PrefactorProvider<TMiddleware = MiddlewareLike> {
   applyToolDescriptions?: ToolDescriptionApplier;
 }
 
-/**
- * Options for `PrefactorClient.agentPrompt()`.
- */
-export interface AgentPromptOptions {
-  /**
-   * Prompts in code, used when the agent is not prompt_managed, when its
-   * prompt version doesn't have them, or when Prefactor can't be reached.
-   * Tools need no fallback: `agentPrompt.tools(tools)` leaves a tool's own
-   * descriptions in place when the prompt version doesn't have them.
-   */
-  fallback?: {
-    systemPrompt?: string;
-    userMessage?: string;
-  };
-}
-
-const logger = getLogger('client');
-
 let prefactorClient: PrefactorClient<MiddlewareLike> | null = null;
 let prefactorInitKey: string | null = null;
 
@@ -133,35 +115,38 @@ export class PrefactorClient<TMiddleware = MiddlewareLike> {
   }
 
   /**
-   * Registers this run with Prefactor and returns the prompts and tool
-   * descriptions it should run with. Call it at the start of each run, before
-   * the first model call.
+   * Registers this run with Prefactor and returns the agent's stored prompt
+   * version. Call it at the start of each run, before the first model call,
+   * and call `finishCurrentRun()` between runs so the next run registers again
+   * and picks up a newer prompt version.
    *
    * For a prompt_managed agent, Prefactor returns the current prompt version
-   * of the agent's deployment and records it on the run, so a new prompt
-   * version applies from the next run. For other agents, only the fallback
-   * prompts are used. When Prefactor can't be reached, the fallback prompts
-   * are used and a warning is logged; the run registers again on its first
-   * model call and may then record a stored prompt version it didn't use.
+   * of the agent's deployment and records it on the run. For other agents,
+   * the result has no prompt version and every value is `null`.
    *
-   * @param options - Fallback prompts from code.
-   * @returns The prompts to run with.
+   * If this rejects, don't run the agent: it doesn't have its current prompt.
+   * To run it anyway, catch the error and use your own prompt.
+   *
+   * @returns The stored prompt version for this run.
    * @throws {AgentPromptVersionMissingError} When the agent is prompt_managed and its environment has no prompt version.
+   * @throws {AgentPromptLoadError} When the prompt can't be loaded for any other reason, such as a network or server error.
    */
-  async agentPrompt(options: AgentPromptOptions = {}): Promise<AgentPrompt> {
-    const fallback = options.fallback ?? {};
-    let promptVersion: AgentPromptVersion | null = null;
+  async agentPrompt(): Promise<AgentPrompt> {
     try {
-      promptVersion = await this.core.agentManager.registerInstance();
+      const promptVersion = await this.core.agentManager.registerInstance();
+      return new AgentPrompt(
+        promptVersion,
+        this.provider.applyToolDescriptions?.bind(this.provider)
+      );
     } catch (error) {
       if (error instanceof AgentPromptVersionMissingError) {
         throw error;
       }
       const message = error instanceof Error ? error.message : String(error);
-      logger.warn(`Could not load the agent prompt from Prefactor; using the fallback. ${message}`);
+      throw new AgentPromptLoadError(`Could not load the agent prompt from Prefactor: ${message}`, {
+        cause: error,
+      });
     }
-
-    return new AgentPrompt(promptVersion, fallback, this.provider.applyToolDescriptions);
   }
 
   /**

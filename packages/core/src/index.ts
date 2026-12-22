@@ -55,7 +55,6 @@
 export { AgentInstanceManager } from './agent/instance-manager.js';
 // Client
 export {
-  type AgentPromptOptions,
   getClient,
   init,
   type ManualSpanOptions,
@@ -93,6 +92,7 @@ export {
 // Prompt
 export {
   AgentPrompt,
+  AgentPromptLoadError,
   type AgentPromptVersion,
   type AgentPromptVersionContent,
   AgentPromptVersionMissingError,

@@ -88,12 +88,8 @@ describe('parseAgentPromptVersion', () => {
 });
 
 describe('AgentPrompt', () => {
-  test('takes stored prompts and tool descriptions, and the fallback for the rest', () => {
-    const prompt = new AgentPrompt(
-      PROMPT_VERSION,
-      { systemPrompt: 'Code system prompt.', userMessage: 'Code user message.' },
-      undefined
-    );
+  test('takes the stored prompts and tool descriptions as they are', () => {
+    const prompt = new AgentPrompt(PROMPT_VERSION, undefined);
 
     expect({
       promptVersionId: prompt.promptVersionId,
@@ -105,7 +101,7 @@ describe('AgentPrompt', () => {
       promptVersionId: 'apv-1',
       versionNumber: 3,
       systemPrompt: 'You are brief.',
-      userMessage: 'Code user message.',
+      userMessage: null,
       toolDescriptions: {
         lookup: { description: 'Finds things.', parameters: { query: 'Search text' } },
         extra: { parameters: {} },
@@ -113,19 +109,21 @@ describe('AgentPrompt', () => {
     });
   });
 
-  test('uses only the fallback without a prompt version', () => {
-    const prompt = new AgentPrompt(null, { systemPrompt: 'Code system prompt.' }, undefined);
+  test('has no prompts and leaves tools unchanged without a prompt version', () => {
+    const prompt = new AgentPrompt(null, undefined);
+    const tools = { lookup: {} };
 
     expect([
       prompt.promptVersionId,
       prompt.systemPrompt,
       prompt.userMessage,
       prompt.toolDescriptions,
-    ]).toEqual([null, 'Code system prompt.', null, {}]);
+      prompt.tools(tools),
+    ]).toEqual([null, null, null, {}, tools]);
   });
 
   test('refuses tools when the integration cannot apply them', () => {
-    const prompt = new AgentPrompt(null, {}, undefined);
+    const prompt = new AgentPrompt(PROMPT_VERSION, undefined);
 
     expect(() => prompt.tools({})).toThrow(
       'This Prefactor integration does not support stored tool descriptions.'

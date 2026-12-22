@@ -13,7 +13,7 @@ export type AgentPromptVersionTool = {
   parameters: AgentPromptVersionToolParameter[];
 };
 
-/** The content of an agent prompt version. Omitted fields keep what the agent's code has. */
+/** The content of an agent prompt version. Any prompt or description may be absent. */
 export type AgentPromptVersionContent = {
   system_prompt?: string;
   user_message?: string;
@@ -46,10 +46,24 @@ export type ToolDescriptionApplier = <TTools>(
 ) => TTools;
 
 /**
+ * Raised by `PrefactorClient.agentPrompt()` when it can't load the agent's
+ * prompt from Prefactor. The underlying error is the `cause`.
+ *
+ * Don't run the agent when this is raised. To run it anyway, catch this error
+ * and use your own prompt.
+ */
+export class AgentPromptLoadError extends Error {
+  constructor(message: string, options: { cause: unknown }) {
+    super(message, { cause: options.cause });
+    this.name = 'AgentPromptLoadError';
+  }
+}
+
+/**
  * Raised when Prefactor refuses to register a run of a prompt_managed agent
  * because the agent's environment has no prompt version.
  */
-export class AgentPromptVersionMissingError extends Error {
+export class AgentPromptVersionMissingError extends AgentPromptLoadError {
   readonly responseBody: unknown;
 
   constructor(message: string, options: { responseBody: unknown; cause: unknown }) {
@@ -60,43 +74,47 @@ export class AgentPromptVersionMissingError extends Error {
 }
 
 /**
- * The prompts and tool descriptions an agent runs with: the prompt version
- * Prefactor gave the run, with the prompts from code for anything the prompt
- * version doesn't have.
+ * The prompt version Prefactor gave a run, with its values as stored. Any
+ * value may be `null` when the prompt version doesn't have it, and all are
+ * `null` when the agent isn't prompt_managed.
  */
 export class AgentPrompt {
-  /** Id of the stored prompt version, or `null` when only the prompts in code are in use. */
+  /** Id of the stored prompt version, or `null` when the agent isn't prompt_managed. */
   readonly promptVersionId: string | null;
-  /** Number of the stored prompt version, or `null` when only the prompts in code are in use. */
+  /** Number of the stored prompt version, or `null` when the agent isn't prompt_managed. */
   readonly versionNumber: number | null;
-  /** System prompt to run with, or `null` when neither Prefactor nor the code has one. */
+  /** Stored system prompt, or `null` when there isn't one. */
   readonly systemPrompt: string | null;
-  /** First user message to run with, or `null` when neither Prefactor nor the code has one. */
+  /** Stored first user message, or `null` when there isn't one. */
   readonly userMessage: string | null;
   /** Stored tool descriptions, keyed by tool name. */
   readonly toolDescriptions: Record<string, ToolDescription>;
 
   constructor(
     promptVersion: AgentPromptVersion | null,
-    fallback: { systemPrompt?: string; userMessage?: string },
     private readonly applyToolDescriptions: ToolDescriptionApplier | undefined
   ) {
     const content = promptVersion?.content;
     this.promptVersionId = promptVersion?.id ?? null;
     this.versionNumber = promptVersion?.version_number ?? null;
-    this.systemPrompt = content?.system_prompt ?? fallback.systemPrompt ?? null;
-    this.userMessage = content?.user_message ?? fallback.userMessage ?? null;
+    this.systemPrompt = content?.system_prompt ?? null;
+    this.userMessage = content?.user_message ?? null;
     this.toolDescriptions = toolDescriptions(content?.tools ?? []);
   }
 
   /**
    * Returns copies of `tools` with the stored descriptions applied, matched by
    * tool name and top-level parameter name. Anything without a stored
-   * description keeps the description in code.
+   * description keeps the description in code. Without a prompt version,
+   * returns `tools` unchanged.
    *
    * @throws {Error} When the integration does not support stored tool descriptions.
    */
   tools<TTools>(tools: TTools): TTools {
+    if (this.promptVersionId === null) {
+      return tools;
+    }
+
     if (!this.applyToolDescriptions) {
       throw new Error('This Prefactor integration does not support stored tool descriptions.');
     }

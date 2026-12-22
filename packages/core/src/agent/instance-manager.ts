@@ -90,13 +90,14 @@ export class AgentInstanceManager {
   /**
    * Registers the next agent instance, if it is not registered yet, and
    * returns the prompt version Prefactor gave it. Returns `null` when the
-   * agent is not prompt_managed or the transport can't register on its own.
+   * agent is not prompt_managed.
    *
    * @throws {AgentPromptVersionMissingError} When the agent is prompt_managed and its environment has no prompt version.
+   * @throws {Error} When the transport can't register agent instances on its own.
    */
   async registerInstance(): Promise<AgentPromptVersion | null> {
     if (!this.transport.registerAgentInstance) {
-      return null;
+      throw new Error('This transport cannot register agent instances.');
     }
     return this.transport.registerAgentInstance();
   }
