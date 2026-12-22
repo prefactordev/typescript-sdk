@@ -92,7 +92,7 @@
         "@prefactor/pfid": "^0.1.0",
       },
       "peerDependencies": {
-        "@prefactor/core": "^1.0.0",
+        "@prefactor/core": "^1.4.0",
         "langchain": "^1.0.0",
       },
     },

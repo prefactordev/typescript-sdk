@@ -1,10 +1,17 @@
-import type { AgentInstanceManager, Config, PrefactorProvider, Tracer } from '@prefactor/core';
+import type {
+  AgentInstanceManager,
+  Config,
+  PrefactorProvider,
+  ToolDescription,
+  Tracer,
+} from '@prefactor/core';
 import { type AgentMiddleware, createMiddleware } from 'langchain';
 import { PrefactorMiddleware } from './middleware.js';
 import {
   DEFAULT_LANGCHAIN_AGENT_SCHEMA as DEFAULT_LANGCHAIN_AGENT_SCHEMA_BASE,
   normalizeAgentSchema,
 } from './schema.js';
+import { applyLangChainToolDescriptions } from './tool-descriptions.js';
 import { PACKAGE_NAME, PACKAGE_VERSION } from './version.js';
 
 export const DEFAULT_LANGCHAIN_AGENT_SCHEMA = DEFAULT_LANGCHAIN_AGENT_SCHEMA_BASE;
@@ -69,6 +76,11 @@ export class PrefactorLangChain implements PrefactorProvider<AgentMiddleware> {
     });
   }
 
+  /**
+   * Finishes the current agent instance, if one started or `agentPrompt()`
+   * registered one, so the next run registers and starts a new one. Called by
+   * `PrefactorClient.finishCurrentRun()`.
+   */
   resetForNextRun(): void {
     this.middleware?.shutdown();
   }
@@ -86,6 +98,13 @@ export class PrefactorLangChain implements PrefactorProvider<AgentMiddleware> {
     const normalizedSchema = normalizeAgentSchema(agentSchema);
     this.toolSpanTypes = normalizedSchema.toolSpanTypes;
     return normalizedSchema.agentSchema;
+  }
+
+  applyToolDescriptions<TTools>(
+    tools: TTools,
+    descriptions: Record<string, ToolDescription>
+  ): TTools {
+    return applyLangChainToolDescriptions(tools, descriptions);
   }
 
   getDefaultAgentSchema(): Record<string, unknown> | undefined {
