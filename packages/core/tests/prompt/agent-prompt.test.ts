@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import {
   AgentPrompt,
   type AgentPromptVersion,
@@ -180,6 +180,36 @@ describe('HttpTransport.registerAgentInstance', () => {
     ]).toEqual([
       PROMPT_VERSION,
       ['/api/v1/agent_instance/register', '/api/v1/agent_instance/instance-1/start'],
+    ]);
+  });
+
+  test('warns when start options differ from those the run registered with', async () => {
+    globalThis.fetch = (async () =>
+      json({
+        status: 'success',
+        details: { id: 'instance-1' },
+        agent_prompt_version: null,
+      })) as unknown as typeof fetch;
+    const warnings: string[] = [];
+    const warnSpy = spyOn(console, 'warn').mockImplementation((message: unknown) => {
+      warnings.push(String(message));
+    });
+
+    try {
+      const transport = new HttpTransport(createConfig());
+      await transport.registerAgentInstance();
+      transport.startAgentInstance({
+        agentIdentifier: '1.0.0',
+        agentName: 'Other',
+        purpose: 'eval',
+      });
+      await transport.close();
+    } finally {
+      warnSpy.mockRestore();
+    }
+
+    expect(warnings.filter((warning) => warning.includes('already registered'))).toEqual([
+      '[prefactor:http-transport] Agent instance instance-1 was already registered, so these start options were ignored: agentName, purpose.',
     ]);
   });
 

@@ -162,6 +162,7 @@ export class HttpTransport implements Transport {
   private currentAgentRegisterIdempotencyKey: string | null = null;
   private agentPurpose: 'live' | 'smoke_test' | 'eval' | undefined;
   private agentPromptVersion: AgentPromptVersion | null = null;
+  private registeredAgentOptions: AgentInstanceOptions = {};
   private spanIdMap = new Map<string, string>();
   private pendingFinishes = new Map<string, SpanFinishAction>();
   private pendingChildren = new Map<string, SpanEndAction[]>();
@@ -1008,10 +1009,18 @@ export class HttpTransport implements Transport {
 
     this.agentInstanceId = backendAgentInstanceId;
     this.agentPromptVersion = agentPromptVersion;
+    this.registeredAgentOptions = {
+      agentId: this.config.agentId,
+      agentIdentifier: this.config.agentIdentifier,
+      agentName: this.config.agentName,
+      agentDescription: this.config.agentDescription,
+      purpose: this.agentPurpose,
+    };
     this.currentAgentRegisterIdempotencyKey = null;
   }
 
   private async startAgentInstanceHttp(action: AgentStartAction): Promise<void> {
+    this.warnAboutIgnoredStartOptions(action.options);
     if (action.options?.agentId !== undefined) {
       this.config.agentId = action.options.agentId;
     }
@@ -1041,6 +1050,33 @@ export class HttpTransport implements Transport {
     await this.agentInstanceClient.start(this.agentInstanceId, {
       idempotency_key: action.idempotencyKey,
     });
+  }
+
+  /**
+   * Warns when an instance registered before it started, for example by
+   * `registerAgentInstance()`, and the start options differ from those it
+   * registered with. Registration has already happened, so they don't apply.
+   */
+  private warnAboutIgnoredStartOptions(options: AgentInstanceOptions | undefined): void {
+    if (!this.agentInstanceId || !options) {
+      return;
+    }
+
+    const keys = [
+      'agentId',
+      'agentIdentifier',
+      'agentName',
+      'agentDescription',
+      'purpose',
+    ] as const;
+    const ignored = keys.filter(
+      (key) => options[key] !== undefined && options[key] !== this.registeredAgentOptions[key]
+    );
+    if (ignored.length > 0) {
+      logger.warn(
+        `Agent instance ${this.agentInstanceId} was already registered, so these start options were ignored: ${ignored.join(', ')}.`
+      );
+    }
   }
 
   private async finishAgentInstanceHttp(action: AgentFinishAction): Promise<void> {
