@@ -229,7 +229,7 @@ describe('HttpTransport.registerAgentInstance', () => {
     }
 
     expect(warnings.filter((warning) => warning.includes('already registered'))).toEqual([
-      '[prefactor:http-transport] Agent instance instance-1 was already registered, so these start options were ignored: agentName, purpose.',
+      '[prefactor:http-transport] Agent instance instance-1 was already registered, so these start options apply from the next run, not this one: agentName, purpose.',
     ]);
   });
 

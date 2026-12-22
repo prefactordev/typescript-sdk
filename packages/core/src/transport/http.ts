@@ -1069,7 +1069,8 @@ export class HttpTransport implements Transport {
   /**
    * Warns when an instance registered before it started, for example by
    * `registerAgentInstance()`, and the start options differ from those it
-   * registered with. Registration has already happened, so they don't apply.
+   * registered with. They are kept for the next run's registration, but
+   * this run has already registered, so they don't apply to it.
    */
   private warnAboutIgnoredStartOptions(options: AgentInstanceOptions | undefined): void {
     if (!this.agentInstanceId || !options) {
@@ -1088,7 +1089,7 @@ export class HttpTransport implements Transport {
     );
     if (ignored.length > 0) {
       logger.warn(
-        `Agent instance ${this.agentInstanceId} was already registered, so these start options were ignored: ${ignored.join(', ')}.`
+        `Agent instance ${this.agentInstanceId} was already registered, so these start options apply from the next run, not this one: ${ignored.join(', ')}.`
       );
     }
   }
