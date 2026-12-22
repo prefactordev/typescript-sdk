@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { HttpTransportConfigSchema } from '../../src/config.js';
 import {
   AgentPrompt,
   type AgentPromptVersion,
   AgentPromptVersionMissingError,
   parseAgentPromptVersion,
 } from '../../src/prompt/agent-prompt.js';
+import { type Span, SpanStatus, SpanType } from '../../src/tracing/span.js';
 import { HttpClientError } from '../../src/transport/http/http-client.js';
 import { HttpTransport } from '../../src/transport/http.js';
 
@@ -60,6 +62,24 @@ const createConfig = () => ({
   retryMultiplier: 1,
   retryOnStatusCodes: [],
 });
+
+function createSpan(spanId: string): Span {
+  return {
+    spanId,
+    parentSpanId: null,
+    traceId: 'trace-1',
+    name: 'Test span',
+    spanType: SpanType.LLM,
+    startTime: 1_700_000_000_000,
+    endTime: 1_700_000_001_000,
+    status: SpanStatus.SUCCESS,
+    inputs: {},
+    outputs: {},
+    tokenUsage: null,
+    error: null,
+    metadata: {},
+  };
+}
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -308,5 +328,60 @@ describe('HttpTransport.registerAgentInstance', () => {
       result instanceof HttpClientError,
       (result as HttpClientError).status,
     ]).toEqual([false, true, 400]);
+  });
+});
+
+describe('HttpTransport execution mode', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  function recordRegisters(): Array<Record<string, unknown>> {
+    const registers: Array<Record<string, unknown>> = [];
+    globalThis.fetch = (async (url, init) => {
+      if (String(url).endsWith('/agent_instance/register')) {
+        registers.push(JSON.parse(String(init?.body)));
+      }
+      return json({ status: 'success', details: { id: 'instance-1' }, agent_prompt_version: null });
+    }) as unknown as typeof fetch;
+    return registers;
+  }
+
+  function executionModes(registers: Array<Record<string, unknown>>): unknown[] {
+    return registers.map(
+      (register) => (register.agent_version as Record<string, unknown>).execution_mode
+    );
+  }
+
+  test('registers as remote by default', async () => {
+    const registers = recordRegisters();
+
+    const transport = new HttpTransport(
+      HttpTransportConfigSchema.parse({ apiUrl: 'https://example.com', apiToken: 'token' })
+    );
+    await transport.registerAgentInstance();
+    await transport.close();
+
+    expect(executionModes(registers)).toEqual(['remote']);
+  });
+
+  test('sends the configured execution mode on every register, including one a span causes', async () => {
+    const registers = recordRegisters();
+
+    const transport = new HttpTransport({ ...createConfig(), executionMode: 'prompt_managed' });
+    await transport.registerAgentInstance();
+    transport.finishAgentInstance();
+    transport.startAgentInstance();
+    transport.finishAgentInstance();
+    transport.emit(createSpan('span-1'));
+    await transport.close();
+
+    expect(executionModes(registers)).toEqual([
+      'prompt_managed',
+      'prompt_managed',
+      'prompt_managed',
+    ]);
   });
 });

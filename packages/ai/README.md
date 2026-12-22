@@ -196,10 +196,22 @@ await prefactor.shutdown();
 
 ## Stored prompt versions
 
-For a prompt_managed agent, Prefactor stores the agent's system prompt, first user message and tool descriptions as prompt versions. Call `agentPrompt()` at the start of each run, before the first model call. It registers the run and resolves with the prompt version Prefactor gives it.
+Prefactor can store an agent's system prompt, first user message and tool descriptions as prompt versions. To use them, set `executionMode: 'prompt_managed'` in `httpConfig`, then call `agentPrompt()` at the start of each run, before the first model call. It registers the run and resolves with the prompt version Prefactor gives it.
 
 ```typescript
+import { init } from '@prefactor/core';
+import { PrefactorAISDK } from '@prefactor/ai';
 import { generateText, wrapLanguageModel } from 'ai';
+
+const prefactor = init({
+  provider: new PrefactorAISDK(),
+  httpConfig: {
+    apiUrl: process.env.PREFACTOR_API_URL!,
+    apiToken: process.env.PREFACTOR_API_TOKEN!,
+    agentIdentifier: '1.0.0',
+    executionMode: 'prompt_managed',
+  },
+});
 
 const prompt = await prefactor.agentPrompt();
 
@@ -215,7 +227,8 @@ const result = await generateText({
 prefactor.finishCurrentRun();
 ```
 
-- `systemPrompt` and `userMessage` are the stored values, or `null` when the prompt version doesn't have them. For an agent that isn't prompt_managed, there is no prompt version and both are `null`.
+- `executionMode` is sent as the agent version's execution mode every time a run registers. It defaults to `'remote'`, for an agent whose prompt is in its own code. With `'remote'`, Prefactor doesn't return a prompt version, so every value of the prompt is `null` and `prompt.tools(tools)` returns your tools unchanged.
+- `systemPrompt` and `userMessage` are the stored values, or `null` when the prompt version doesn't have them.
 - `prompt.tools(tools)` returns copies of your tools with the stored tool and top-level parameter descriptions applied, matched by name. Anything without a stored description keeps its description in code. Without a prompt version, it returns your tools unchanged.
 - `finishCurrentRun()` also finishes a run that called `agentPrompt()` but stopped before its first model call. Prefactor records that run as cancelled, and the next `agentPrompt()` registers a new run.
 - The SDK has no built-in fallback prompts. If `agentPrompt()` rejects, we recommend that you don't run the agent, because it doesn't have its current prompt. It rejects with `AgentPromptVersionMissingError` when the agent's environment has no prompt version, and with `AgentPromptLoadError` for any other failure, such as when Prefactor can't be reached. `AgentPromptVersionMissingError` extends `AgentPromptLoadError`, and both are exported from `@prefactor/core`.

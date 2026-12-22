@@ -330,10 +330,10 @@ export class HttpTransport implements Transport {
 
   /**
    * Registers the next agent instance, if it is not registered yet, and
-   * returns the prompt version Prefactor gave it, or `null` when the agent is
+   * returns the prompt version Prefactor gave it, or `null` when the run is
    * not prompt_managed.
    *
-   * @throws {AgentPromptVersionMissingError} When the agent is prompt_managed and its environment has no prompt version.
+   * @throws {AgentPromptVersionMissingError} When the run is prompt_managed and the agent's environment has no prompt version.
    */
   async registerAgentInstance(): Promise<AgentPromptVersion | null> {
     this.assertUsable('agent_register');
@@ -963,6 +963,7 @@ export class HttpTransport implements Transport {
     if (this.config.agentIdentifier) {
       payload.agent_version = {
         external_identifier: this.config.agentIdentifier,
+        execution_mode: this.config.executionMode ?? 'remote',
         name: this.config.agentName || 'Agent',
         description: this.config.agentDescription || '',
         runtime_environment: buildRuntimeEnvironment(this.sdkHeaderEntry),

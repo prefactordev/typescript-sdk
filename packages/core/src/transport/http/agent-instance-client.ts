@@ -32,7 +32,7 @@ export type AgentInstanceResponse = {
 };
 
 export type AgentInstanceRegisterResponse = AgentInstanceResponse & {
-  /** Prompt version the instance must use. Null when the agent is not prompt_managed. */
+  /** Prompt version the instance must use. Null when the run is not prompt_managed. */
   agent_prompt_version?: unknown;
 };
 

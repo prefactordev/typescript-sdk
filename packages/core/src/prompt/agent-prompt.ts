@@ -60,8 +60,8 @@ export class AgentPromptLoadError extends Error {
 }
 
 /**
- * Raised when Prefactor refuses to register a run of a prompt_managed agent
- * because the agent's environment has no prompt version.
+ * Raised when Prefactor refuses to register a prompt_managed run because the
+ * agent's environment has no prompt version.
  */
 export class AgentPromptVersionMissingError extends AgentPromptLoadError {
   readonly responseBody: unknown;
@@ -76,12 +76,12 @@ export class AgentPromptVersionMissingError extends AgentPromptLoadError {
 /**
  * The prompt version Prefactor gave a run, with its values as stored. Any
  * value may be `null` when the prompt version doesn't have it, and all are
- * `null` when the agent isn't prompt_managed.
+ * `null` when the run registered with execution mode 'remote'.
  */
 export class AgentPrompt {
-  /** Id of the stored prompt version, or `null` when the agent isn't prompt_managed. */
+  /** Id of the stored prompt version, or `null` when the run isn't prompt_managed. */
   readonly promptVersionId: string | null;
-  /** Number of the stored prompt version, or `null` when the agent isn't prompt_managed. */
+  /** Number of the stored prompt version, or `null` when the run isn't prompt_managed. */
   readonly versionNumber: number | null;
   /** Stored system prompt, or `null` when there isn't one. */
   readonly systemPrompt: string | null;
@@ -161,7 +161,7 @@ export function parseAgentPromptVersion(value: unknown): AgentPromptVersion | nu
 
 /**
  * Returns an `AgentPromptVersionMissingError` when `error` is Prefactor
- * refusing to register a run of a prompt_managed agent that has no prompt
+ * refusing to register a prompt_managed run because the agent has no prompt
  * version in its environment, and otherwise `null`. Only the
  * `agent_prompt_version_missing` error code counts; the message text isn't
  * checked because it may change.

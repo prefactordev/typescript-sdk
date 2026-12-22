@@ -6,6 +6,7 @@ const DEFAULT_RETRY_ON_STATUS_CODES = [
   ...Array.from({ length: 100 }, (_, index) => 500 + index),
 ];
 const HttpStatusCodeSchema = z.number().int().min(100).max(599);
+const ExecutionModeSchema = z.enum(['remote', 'prompt_managed']);
 
 /**
  * Configuration schema for HTTP transport
@@ -22,6 +23,13 @@ export const HttpTransportConfigSchema = z.object({
 
   /** Agent identifier (external identifier); defaults to v1.0.0 when omitted */
   agentIdentifier: z.string().default('v1.0.0'),
+
+  /**
+   * How the agent version runs. Use 'prompt_managed' when the agent uses the
+   * prompt version that `agentPrompt()` returns, and 'remote' (the default)
+   * when its prompt is in its own code. Sent on every register.
+   */
+  executionMode: ExecutionModeSchema.optional(),
 
   /** Optional agent name */
   agentName: z.string().optional(),
@@ -61,6 +69,7 @@ export const PartialHttpConfigSchema = z.object({
   apiToken: z.string().min(1),
   agentId: z.string().optional(),
   agentIdentifier: z.string().optional(),
+  executionMode: ExecutionModeSchema.optional(),
   agentName: z.string().optional(),
   agentDescription: z.string().optional(),
   agentSchema: z.record(z.string(), z.unknown()).optional(),

@@ -120,15 +120,16 @@ export class PrefactorClient<TMiddleware = MiddlewareLike> {
    * and call `finishCurrentRun()` between runs so the next run registers again
    * and picks up a newer prompt version.
    *
-   * For a prompt_managed agent, Prefactor returns the current prompt version
-   * of the agent's deployment and records it on the run. For other agents,
-   * the result has no prompt version and every value is `null`.
+   * When `httpConfig.executionMode` is `'prompt_managed'`, Prefactor returns
+   * the current prompt version of the agent's deployment and records it on
+   * the run. With the default `'remote'`, the result has no prompt version
+   * and every value is `null`.
    *
    * If this rejects, don't run the agent: it doesn't have its current prompt.
    * To run it anyway, catch the error and use your own prompt.
    *
    * @returns The stored prompt version for this run.
-   * @throws {AgentPromptVersionMissingError} When the agent is prompt_managed and its environment has no prompt version.
+   * @throws {AgentPromptVersionMissingError} When `executionMode` is `'prompt_managed'` and the agent's environment has no prompt version.
    * @throws {AgentPromptLoadError} When the prompt can't be loaded for any other reason, such as a network or server error.
    */
   async agentPrompt(): Promise<AgentPrompt> {
