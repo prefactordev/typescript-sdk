@@ -3,6 +3,7 @@ import type { AgentInstanceManager } from '../src/agent/instance-manager.js';
 import { getClient, init, PrefactorClient, type PrefactorProvider } from '../src/client.js';
 import type { Config } from '../src/config.js';
 import type { CoreRuntime } from '../src/create-core.js';
+import type { PrefactorFatalError } from '../src/errors.js';
 import {
   AgentPromptLoadError,
   AgentPromptVersionMissingError,
@@ -456,6 +457,53 @@ describe('PrefactorClient.agentPrompt', () => {
       true,
       expect.stringContaining('Could not load the agent prompt from Prefactor'),
     ]);
+  });
+
+  test('keeps rejecting after the transport stops for a fatal error', async () => {
+    let reportFatal: (error: PrefactorFatalError) => void = () => {};
+    const fatalReported = new Promise<PrefactorFatalError>((resolve) => {
+      reportFatal = resolve;
+    });
+    globalThis.fetch = (async (url) =>
+      new Response(
+        JSON.stringify(
+          String(url).endsWith('/agent_spans')
+            ? { status: 'error', code: 'unauthorized' }
+            : { status: 'success', details: { id: 'instance-1' }, agent_prompt_version: null }
+        ),
+        {
+          status: String(url).endsWith('/agent_spans') ? 401 : 200,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      )) as unknown as typeof fetch;
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const client = init({
+        provider: new TestProvider({ name: 'prompt-fatal' }),
+        httpConfig: { apiUrl: 'https://example.com', apiToken: 'token', agentIdentifier: '1.0.0' },
+        failureHandling: { onFatalError: (error) => reportFatal(error) },
+      });
+      await client.agentPrompt();
+      await client.withSpan({ name: 'step', spanType: 'custom:step', inputs: {} }, () => 'done');
+      const fatalError = await fatalReported;
+      respondToRegister({ status: 'success', details: { id: 'instance-2' } });
+
+      const first = await client.agentPrompt().catch((error: unknown) => error);
+      const second = await client.agentPrompt().catch((error: unknown) => error);
+
+      expect(
+        [first, second].map((error) => [
+          error instanceof AgentPromptLoadError,
+          (error as Error).cause,
+        ])
+      ).toEqual([
+        [true, fatalError],
+        [true, fatalError],
+      ]);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   test('applies tool descriptions with the provider as `this`', async () => {

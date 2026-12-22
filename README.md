@@ -349,7 +349,8 @@ prefactor.finishCurrentRun();
 - `prompt.tools(tools)` (supported by `@prefactor/ai`) returns copies of your tools with the stored tool and top-level parameter descriptions applied, matched by name. Anything without a stored description keeps its description in code. Without a prompt version, it returns your tools unchanged.
 - `finishCurrentRun()` also finishes a run that called `agentPrompt()` but stopped before its first model call. Prefactor records that run as cancelled, and the next `agentPrompt()` registers a new run.
 - The SDK has no built-in fallback prompts. If `agentPrompt()` rejects, we recommend that you don't run the agent, because it doesn't have its current prompt. It rejects with `AgentPromptVersionMissingError` when the agent's environment has no prompt version, and with `AgentPromptLoadError` for any other failure, such as when Prefactor can't be reached. `AgentPromptVersionMissingError` extends `AgentPromptLoadError`, and both are exported from `@prefactor/core`.
-- If you choose to run the agent anyway, catch the error and use your own prompt:
+- If the SDK has stopped sending telemetry after a fatal error, such as a rejected API token, every later `agentPrompt()` call rejects with `AgentPromptLoadError` until the process restarts. Its `cause` is the `PrefactorFatalError` that stopped the SDK, which is also passed to `failureHandling.onFatalError`.
+- If you choose to run the agent anyway, catch the error and use your own prompt. The run won't be recorded: the SDK drops that run's spans, and nothing fails later because of it. After `finishCurrentRun()`, the next `agentPrompt()` registers a new run as usual.
 
 ```typescript
 import { AgentPromptLoadError } from '@prefactor/core';

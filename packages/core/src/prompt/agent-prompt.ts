@@ -50,7 +50,7 @@ export type ToolDescriptionApplier = <TTools>(
  * prompt from Prefactor. The underlying error is the `cause`.
  *
  * Don't run the agent when this is raised. To run it anyway, catch this error
- * and use your own prompt.
+ * and use your own prompt. The run won't be recorded.
  */
 export class AgentPromptLoadError extends Error {
   constructor(message: string, options: { cause: unknown }) {

@@ -127,7 +127,13 @@ export class PrefactorClient<TMiddleware = MiddlewareLike> {
    * and every value is `null`.
    *
    * If this rejects, don't run the agent: it doesn't have its current prompt.
-   * To run it anyway, catch the error and use your own prompt.
+   * To run it anyway, catch the error and use your own prompt. The run won't
+   * be recorded: the SDK drops that run's spans, and nothing fails later
+   * because of it.
+   *
+   * Once the transport has stopped after a fatal error, every later call
+   * rejects, with that `PrefactorFatalError` as the `cause`, until the
+   * process restarts.
    *
    * @returns The stored prompt version for this run.
    * @throws {AgentPromptVersionMissingError} When `executionMode` is `'prompt_managed'` and the agent's environment has no prompt version.
