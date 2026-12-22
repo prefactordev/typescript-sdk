@@ -10,7 +10,7 @@ npm install @prefactor/langchain
 bun add @prefactor/langchain
 ```
 
-Note: This package requires `@prefactor/core` as a peer dependency, which will be installed automatically.
+Note: This package requires `@prefactor/core` 1.4.0 or later as a peer dependency, which will be installed automatically.
 
 ## Peer Dependencies
 
@@ -165,6 +165,50 @@ await prefactor.withSpan(
   },
   async () => doWork()
 );
+```
+
+## Stored prompt versions
+
+For a prompt_managed agent, Prefactor stores the agent's system prompt, first user message and tool descriptions as prompt versions. Call `agentPrompt()` at the start of each run, before the first model call. It registers the run and resolves with the prompt version Prefactor gives it. Create the agent after `agentPrompt()` resolves, so it gets that run's prompt and tools.
+
+```typescript
+import { createAgent } from 'langchain';
+
+const prompt = await prefactor.agentPrompt();
+
+const agent = createAgent({
+  model: 'claude-sonnet-4-5-20250929',
+  tools: prompt.tools(tools),
+  systemPrompt: prompt.systemPrompt ?? mySystemPrompt,
+  middleware: [prefactor.getMiddleware()],
+});
+
+const result = await agent.invoke({
+  messages: [{ role: 'user', content: prompt.userMessage ?? myUserMessage }],
+});
+
+// Between runs in a long-running process, so the next run registers again
+// and picks up a newer prompt version.
+prefactor.finishCurrentRun();
+```
+
+- `systemPrompt` and `userMessage` are the stored values, or `null` when the prompt version doesn't have them. For an agent that isn't prompt_managed, there is no prompt version and both are `null`.
+- `prompt.tools(tools)` returns copies of your tools with the stored tool and top-level parameter descriptions applied, matched by name. Anything without a stored description keeps its description in code. Without a prompt version, it returns your tools unchanged. It works with tools whose schema is a Zod object or a JSON object schema, and each tool keeps its own validation, so Zod checks, defaults and refinements still apply. It throws when a stored parameter description is for a tool with any other kind of schema.
+- `finishCurrentRun()` also finishes a run that called `agentPrompt()` but stopped before its first model call. Prefactor records that run as cancelled, and the next `agentPrompt()` registers a new run.
+- The SDK has no built-in fallback prompts. If `agentPrompt()` rejects, we recommend that you don't run the agent, because it doesn't have its current prompt. It rejects with `AgentPromptVersionMissingError` when the agent's environment has no prompt version, and with `AgentPromptLoadError` for any other failure, such as when Prefactor can't be reached. `AgentPromptVersionMissingError` extends `AgentPromptLoadError`, and both are exported from `@prefactor/core`.
+- If you choose to run the agent anyway, catch the error and use your own prompt:
+
+```typescript
+import { AgentPromptLoadError } from '@prefactor/core';
+
+let systemPrompt = mySystemPrompt;
+try {
+  const prompt = await prefactor.agentPrompt();
+  systemPrompt = prompt.systemPrompt ?? mySystemPrompt;
+} catch (error) {
+  if (!(error instanceof AgentPromptLoadError)) throw error;
+  console.warn('Running with the prompt in code:', error.message);
+}
 ```
 
 ## Graceful Shutdown

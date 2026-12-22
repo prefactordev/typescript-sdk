@@ -77,12 +77,12 @@ export class PrefactorLangChain implements PrefactorProvider<AgentMiddleware> {
   }
 
   /**
-   * Finishes the current agent instance, if one started or `agentPrompt()`
-   * registered one, so the next run registers and starts a new one. Called by
-   * `PrefactorClient.finishCurrentRun()`.
+   * Clears the started flag so the next agent call starts a new agent
+   * instance. Called by `PrefactorClient.finishCurrentRun()`, which then
+   * finishes the current instance.
    */
   resetForNextRun(): void {
-    this.middleware?.shutdown();
+    this.middleware?.resetForNextRun();
   }
 
   shutdown(): void {
