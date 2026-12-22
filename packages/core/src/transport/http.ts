@@ -159,6 +159,9 @@ export class HttpTransport implements Transport {
   private latestAgentIdentifier: string | undefined;
   private schemaRevision = 0;
   private agentInstanceId: string | null = null;
+  private agentInstanceStarted = false;
+  /** True from a queued finish until the next start or register is queued. */
+  private agentFinishQueued = false;
   private currentAgentRegisterIdempotencyKey: string | null = null;
   private agentPurpose: 'live' | 'smoke_test' | 'eval' | undefined;
   private agentPromptVersion: AgentPromptVersion | null = null;
@@ -214,6 +217,7 @@ export class HttpTransport implements Transport {
       this.requiresNewAgentIdentifier = true;
       this.previousAgentIdentifier = this.latestAgentIdentifier ?? this.config.agentIdentifier;
       this.agentInstanceId = null;
+      this.agentInstanceStarted = false;
       this.agentPromptVersion = null;
       this.currentAgentRegisterIdempotencyKey = null;
       this.cancelScheduledRetriesForOperation('agent_start');
@@ -230,6 +234,7 @@ export class HttpTransport implements Transport {
     this.assertUsable('agent_start');
     this.assertSchemaIdentifier(options?.agentIdentifier);
     this.latestAgentIdentifier = options?.agentIdentifier ?? this.latestAgentIdentifier;
+    this.agentFinishQueued = false;
     this.enqueue({
       type: 'agent_start',
       options,
@@ -245,6 +250,11 @@ export class HttpTransport implements Transport {
     }
 
     this.assertUsable('agent_finish');
+    // A second finish before the next run would find no instance to finish.
+    if (this.agentFinishQueued) {
+      return;
+    }
+    this.agentFinishQueued = true;
     this.enqueue({
       type: 'agent_finish',
       idempotencyKey: createActionIdempotencyKey(),
@@ -327,6 +337,7 @@ export class HttpTransport implements Transport {
    */
   async registerAgentInstance(): Promise<AgentPromptVersion | null> {
     this.assertUsable('agent_register');
+    this.agentFinishQueued = false;
     return new Promise<AgentPromptVersion | null>((resolve, reject) => {
       this.enqueue({ type: 'agent_register', resolve, reject });
     });
@@ -1008,6 +1019,7 @@ export class HttpTransport implements Transport {
     }
 
     this.agentInstanceId = backendAgentInstanceId;
+    this.agentInstanceStarted = false;
     this.agentPromptVersion = agentPromptVersion;
     this.registeredAgentOptions = {
       agentId: this.config.agentId,
@@ -1050,6 +1062,7 @@ export class HttpTransport implements Transport {
     await this.agentInstanceClient.start(this.agentInstanceId, {
       idempotency_key: action.idempotencyKey,
     });
+    this.agentInstanceStarted = true;
   }
 
   /**
@@ -1086,8 +1099,10 @@ export class HttpTransport implements Transport {
     }
 
     try {
+      // Prefactor accepts only status cancelled for an instance that never started.
       await this.agentInstanceClient.finish(this.agentInstanceId, {
         idempotency_key: action.idempotencyKey,
+        ...(this.agentInstanceStarted ? {} : { status: 'cancelled' as const }),
       });
     } catch (error) {
       // 409 means the instance is already in a terminal state (e.g. terminated).
@@ -1102,6 +1117,7 @@ export class HttpTransport implements Transport {
     }
 
     this.agentInstanceId = null;
+    this.agentInstanceStarted = false;
     this.agentPromptVersion = null;
     this.currentAgentRegisterIdempotencyKey = null;
   }

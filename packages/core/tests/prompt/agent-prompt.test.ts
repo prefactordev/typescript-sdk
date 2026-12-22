@@ -237,6 +237,41 @@ describe('HttpTransport.registerAgentInstance', () => {
     expect([registrations, second]).toEqual([2, null]);
   });
 
+  test('cancels a registered run that finishes before it starts', async () => {
+    const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    let registrations = 0;
+    globalThis.fetch = (async (url, init) => {
+      const path = String(url).replace('https://example.com', '');
+      calls.push({ path, body: JSON.parse(String(init?.body)) });
+      if (path.endsWith('/agent_instance/register')) {
+        registrations += 1;
+        return json({
+          status: 'success',
+          details: { id: `instance-${registrations}` },
+          agent_prompt_version: null,
+        });
+      }
+      return json({ status: 'success', details: { id: 'instance' } });
+    }) as unknown as typeof fetch;
+
+    const transport = new HttpTransport(createConfig());
+    await transport.registerAgentInstance();
+    transport.finishAgentInstance();
+    await transport.registerAgentInstance();
+    transport.startAgentInstance();
+    transport.finishAgentInstance();
+    await transport.close();
+
+    expect(
+      calls
+        .filter((call) => call.path.endsWith('/finish'))
+        .map((call) => [call.path, call.body.status])
+    ).toEqual([
+      ['/api/v1/agent_instance/instance-1/finish', 'cancelled'],
+      ['/api/v1/agent_instance/instance-2/finish', undefined],
+    ]);
+  });
+
   test('rejects with a clear error when a prompt_managed agent has no prompt version', async () => {
     const message =
       'The agent is prompt_managed but has no prompt version in this environment. ' +

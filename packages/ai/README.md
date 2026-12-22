@@ -217,6 +217,7 @@ prefactor.finishCurrentRun();
 
 - `systemPrompt` and `userMessage` are the stored values, or `null` when the prompt version doesn't have them. For an agent that isn't prompt_managed, there is no prompt version and both are `null`.
 - `prompt.tools(tools)` returns copies of your tools with the stored tool and top-level parameter descriptions applied, matched by name. Anything without a stored description keeps its description in code. Without a prompt version, it returns your tools unchanged.
+- `finishCurrentRun()` also finishes a run that called `agentPrompt()` but stopped before its first model call. Prefactor records that run as cancelled, and the next `agentPrompt()` registers a new run.
 - The SDK has no built-in fallback prompts. If `agentPrompt()` rejects, we recommend that you don't run the agent, because it doesn't have its current prompt. It rejects with `AgentPromptVersionMissingError` when the agent's environment has no prompt version, and with `AgentPromptLoadError` for any other failure, such as when Prefactor can't be reached. `AgentPromptVersionMissingError` extends `AgentPromptLoadError`, and both are exported from `@prefactor/core`.
 - If you choose to run the agent anyway, catch the error and use your own prompt:
 

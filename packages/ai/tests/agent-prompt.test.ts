@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { getClient, init } from '@prefactor/core';
 import { PrefactorAISDK } from '../src/provider.js';
 
@@ -89,5 +89,105 @@ describe('agentPrompt with PrefactorAISDK', () => {
         '/api/v1/agent_instance/instance-2/finish',
       ],
     ]);
+  });
+
+  test('starts a new instance after finishCurrentRun() when the run made no model call', async () => {
+    const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    let registrations = 0;
+    globalThis.fetch = (async (url, init) => {
+      const path = String(url).replace('https://example.com', '');
+      calls.push({
+        path,
+        body: init?.body ? JSON.parse(String(init.body)) : {},
+      });
+      if (path.endsWith('/agent_instance/register')) {
+        registrations += 1;
+        return json({
+          status: 'success',
+          details: { id: `instance-${registrations}` },
+          agent_prompt_version: promptVersion(registrations),
+        });
+      }
+      return json({ status: 'success', details: { id: 'span-1' } });
+    }) as unknown as typeof fetch;
+
+    const client = init({
+      provider: new PrefactorAISDK(),
+      httpConfig: { apiUrl: 'https://example.com', apiToken: 'token', agentIdentifier: '1.0.0' },
+    });
+
+    const first = await client.agentPrompt();
+    client.finishCurrentRun();
+    const second = await client.agentPrompt();
+    await client.shutdown();
+
+    expect([
+      first.systemPrompt,
+      second.systemPrompt,
+      calls
+        .filter((call) =>
+          /\/agent_instance\/(register|instance-\d+\/(start|finish))$/.test(call.path)
+        )
+        .map((call) => (call.path.endsWith('/finish') ? [call.path, call.body.status] : call.path)),
+    ]).toEqual([
+      'Prompt 1.',
+      'Prompt 2.',
+      [
+        '/api/v1/agent_instance/register',
+        ['/api/v1/agent_instance/instance-1/finish', 'cancelled'],
+        '/api/v1/agent_instance/register',
+        ['/api/v1/agent_instance/instance-2/finish', 'cancelled'],
+      ],
+    ]);
+  });
+
+  test('finishes the instance once when a model call fails before finishCurrentRun()', async () => {
+    const paths: string[] = [];
+    globalThis.fetch = (async (url) => {
+      const path = String(url).replace('https://example.com', '');
+      paths.push(path);
+      if (path.endsWith('/agent_instance/register')) {
+        return json({
+          status: 'success',
+          details: { id: 'instance-1' },
+          agent_prompt_version: promptVersion(1),
+        });
+      }
+      return json({ status: 'success', details: { id: 'span-1' } });
+    }) as unknown as typeof fetch;
+    const warnings: string[] = [];
+    const warnSpy = spyOn(console, 'warn').mockImplementation((message: unknown) => {
+      warnings.push(String(message));
+    });
+
+    try {
+      const client = init({
+        provider: new PrefactorAISDK(),
+        httpConfig: {
+          apiUrl: 'https://example.com',
+          apiToken: 'token',
+          agentIdentifier: '1.0.0',
+        },
+      });
+      const wrapGenerate = (client.getMiddleware() as { wrapGenerate: WrapGenerate }).wrapGenerate;
+
+      await client.agentPrompt();
+      await wrapGenerate({
+        doGenerate: async () => {
+          throw new Error('Model call failed.');
+        },
+        model: { provider: 'test', modelId: 'test-model' },
+        params: {},
+      }).catch(() => {});
+      client.finishCurrentRun();
+      await client.shutdown();
+    } finally {
+      warnSpy.mockRestore();
+    }
+
+    expect([
+      paths.filter((path) => path.endsWith('/finish') && path.includes('/agent_instance/')),
+      warnings.filter((warning) => warning.includes('Cannot finish agent instance')),
+    ]).toEqual([['/api/v1/agent_instance/instance-1/finish'], []]);
   });
 });
