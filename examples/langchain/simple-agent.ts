@@ -9,9 +9,9 @@
  * - ANTHROPIC_API_KEY environment variable set
  * - PREFACTOR_API_URL, PREFACTOR_API_TOKEN, and PREFACTOR_AGENT_ID for HTTP transport
  *
- * Each run loads the agent's prompt with `agentPrompt()`. For a prompt_managed
- * agent, the stored system prompt and tool descriptions replace the ones in
- * code. When `agentPrompt()` rejects, the example doesn't run the agent and
+ * Each run loads the agent's prompt with `agentPrompt()`. The client sets
+ * `executionMode: 'prompt_managed'`, so the stored system prompt and tool
+ * descriptions replace the ones in code. When `agentPrompt()` rejects, the example doesn't run the agent and
  * exits with a non-zero status.
  */
 
@@ -105,7 +105,7 @@ const getCurrentTimeTool = tool(
   }
 );
 
-// The prompt in code, used when the agent isn't prompt_managed or its prompt version has no system prompt.
+// The prompt in code, used when the prompt version has no system prompt.
 const SYSTEM_PROMPT = 'You are a helpful assistant. Use the available tools to answer questions.';
 
 async function main() {
@@ -129,6 +129,8 @@ async function main() {
       apiToken: process.env.PREFACTOR_API_TOKEN || 'dev-token',
       agentId: process.env.PREFACTOR_AGENT_ID,
       agentIdentifier: 'langchain-v2',
+      // Prefactor only returns a stored prompt version for a prompt_managed run.
+      executionMode: 'prompt_managed',
       agentSchema: {
         external_identifier: 'langchain-tool-schema-example-v2',
         span_schemas: {
@@ -240,7 +242,7 @@ type ToolCall = { name: string; args: unknown };
 function logPrompt(prompt: AgentPrompt, tools: StructuredToolInterface[]): void {
   console.log(
     prompt.promptVersionId === null
-      ? 'Prompt version: none (the agent is not prompt_managed)'
+      ? 'Prompt version: none (the run is not prompt_managed)'
       : `Prompt version: ${prompt.promptVersionId} (version ${prompt.versionNumber})`
   );
   console.log(`System prompt: ${prompt.systemPrompt ?? SYSTEM_PROMPT}`);
