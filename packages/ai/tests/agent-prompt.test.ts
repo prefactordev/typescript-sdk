@@ -141,6 +141,52 @@ describe('agentPrompt with PrefactorAISDK', () => {
     ]);
   });
 
+  test('finishes a run whose agentPrompt() had not settled at finishCurrentRun()', async () => {
+    const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    let registrations = 0;
+    globalThis.fetch = (async (url, init) => {
+      const path = String(url).replace('https://example.com', '');
+      calls.push({ path, body: init?.body ? JSON.parse(String(init.body)) : {} });
+      if (path.endsWith('/agent_instance/register')) {
+        registrations += 1;
+        return json({
+          status: 'success',
+          details: { id: `instance-${registrations}` },
+          agent_prompt_version: promptVersion(registrations),
+        });
+      }
+      return json({ status: 'success', details: { id: 'span-1' } });
+    }) as unknown as typeof fetch;
+
+    const client = init({
+      provider: new PrefactorAISDK(),
+      httpConfig: { apiUrl: 'https://example.com', apiToken: 'token', agentIdentifier: '1.0.0' },
+    });
+
+    const abandoned = client.agentPrompt();
+    client.finishCurrentRun();
+    await abandoned;
+    const next = await client.agentPrompt();
+    await client.shutdown();
+
+    expect([
+      next.systemPrompt,
+      calls
+        .filter((call) =>
+          /\/agent_instance\/(register|instance-\d+\/(start|finish))$/.test(call.path)
+        )
+        .map((call) => (call.path.endsWith('/finish') ? [call.path, call.body.status] : call.path)),
+    ]).toEqual([
+      'Prompt 2.',
+      [
+        '/api/v1/agent_instance/register',
+        ['/api/v1/agent_instance/instance-1/finish', 'cancelled'],
+        '/api/v1/agent_instance/register',
+        ['/api/v1/agent_instance/instance-2/finish', 'cancelled'],
+      ],
+    ]);
+  });
+
   test('finishes the instance once when a model call fails before finishCurrentRun()', async () => {
     const paths: string[] = [];
     globalThis.fetch = (async (url) => {

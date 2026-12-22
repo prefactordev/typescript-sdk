@@ -58,8 +58,9 @@ export interface PrefactorProvider<TMiddleware = MiddlewareLike> {
    */
   shutdown?: () => void | Promise<void>;
   /**
-   * Optional hook called between agent runs to reset per-run middleware state
-   * (e.g. finish the current agent instance and clear instance-started flags).
+   * Optional hook called between agent runs to reset per-run middleware state,
+   * such as instance-started flags. `finishCurrentRun()` finishes the current
+   * agent instance after calling it.
    */
   resetForNextRun?: () => void;
   /**
@@ -180,17 +181,16 @@ export class PrefactorClient<TMiddleware = MiddlewareLike> {
    * Ends the current agent run and resets the termination monitor for the next
    * run. Call this between runs in a long-running service loop.
    *
-   * Finishes the active agent instance (if any), resets the termination monitor
-   * so a fresh AbortSignal is available, and invokes the provider's
-   * `resetForNextRun` hook to clear any per-run middleware state.
+   * Invokes the provider's `resetForNextRun` hook to clear any per-run
+   * middleware state, then finishes the current agent instance. That includes
+   * an instance that `agentPrompt()` registered, or is still registering,
+   * when the run made no model call. Finally it resets the termination
+   * monitor so a fresh AbortSignal is available.
    */
   finishCurrentRun(): void {
     try {
-      if (this.provider.resetForNextRun) {
-        this.provider.resetForNextRun();
-      } else if (this.core.agentManager.getAgentInstanceId()) {
-        this.core.agentManager.finishInstance();
-      }
+      this.provider.resetForNextRun?.();
+      this.core.agentManager.finishInstance();
     } finally {
       this.core.terminationMonitor.reset();
     }

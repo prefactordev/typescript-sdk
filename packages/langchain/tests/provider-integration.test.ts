@@ -46,4 +46,45 @@ describe('PrefactorLangChain provider integration', () => {
       finishSpy.mockRestore();
     }
   });
+
+  test('finishes a run that called agentPrompt() but made no model call', async () => {
+    const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    let registrations = 0;
+    globalThis.fetch = (async (url, init) => {
+      const path = String(url).replace('https://example.com', '');
+      calls.push({ path, body: init?.body ? JSON.parse(String(init.body)) : {} });
+      const body = path.endsWith('/agent_instance/register')
+        ? {
+            status: 'success',
+            details: { id: `instance-${++registrations}` },
+            agent_prompt_version: null,
+          }
+        : { status: 'success', details: { id: 'span-1' } };
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as unknown as typeof fetch;
+
+    const prefactor = init({
+      provider: new PrefactorLangChain(),
+      httpConfig: { apiUrl: 'https://example.com', apiToken: 'token' },
+    });
+    await prefactor.agentPrompt();
+    prefactor.finishCurrentRun();
+    await prefactor.agentPrompt();
+    prefactor.finishCurrentRun();
+    await prefactor.shutdown();
+
+    expect(
+      calls
+        .filter((call) => /\/agent_instance\/(register|instance-\d+\/finish)$/.test(call.path))
+        .map((call) => (call.path.endsWith('/finish') ? [call.path, call.body.status] : call.path))
+    ).toEqual([
+      '/api/v1/agent_instance/register',
+      ['/api/v1/agent_instance/instance-1/finish', 'cancelled'],
+      '/api/v1/agent_instance/register',
+      ['/api/v1/agent_instance/instance-2/finish', 'cancelled'],
+    ]);
+  });
 });

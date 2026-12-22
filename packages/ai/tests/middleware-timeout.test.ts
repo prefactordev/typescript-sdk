@@ -114,7 +114,9 @@ describe('middleware timeout handling', () => {
       model,
     } as never);
     await new Promise((resolve) => setTimeout(resolve, 0));
+    // What PrefactorClient.finishCurrentRun() does.
     provider.resetForNextRun();
+    agentManager.finishInstance();
     await middleware.wrapGenerate?.({
       doGenerate: async () => ({ finishReason: 'stop', content: [] }),
       params: {},

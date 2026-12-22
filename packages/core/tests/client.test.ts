@@ -292,10 +292,10 @@ describe('PrefactorClient finishCurrentRun', () => {
 
     client.finishCurrentRun();
 
-    expect(calls).toEqual(['provider-reset', 'monitor-reset']);
+    expect(calls).toEqual(['provider-reset', 'finish-instance', 'monitor-reset']);
   });
 
-  test('finishes active instance and resets termination monitor when provider has no reset hook', () => {
+  test('finishes the instance and resets termination monitor when provider has no reset hook', () => {
     const calls: string[] = [];
     const client = createFinishCurrentRunClient(calls, {
       createMiddleware: () => ({}),
@@ -303,7 +303,7 @@ describe('PrefactorClient finishCurrentRun', () => {
 
     client.finishCurrentRun();
 
-    expect(calls).toEqual(['get-instance-id', 'finish-instance', 'monitor-reset']);
+    expect(calls).toEqual(['finish-instance', 'monitor-reset']);
   });
 
   test('resets termination monitor when provider reset hook throws', () => {
