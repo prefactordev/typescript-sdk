@@ -5,7 +5,7 @@ import type {
   ToolDescription,
   Tracer,
 } from '@prefactor/core';
-import { createPrefactorMiddleware } from './middleware.js';
+import { type AgentLifecycle, createPrefactorMiddleware } from './middleware.js';
 import {
   DEFAULT_AI_AGENT_SCHEMA as DEFAULT_AI_AGENT_SCHEMA_BASE,
   normalizeAgentSchema,
@@ -26,7 +26,7 @@ export class PrefactorAISDK implements PrefactorProvider<LanguageModelMiddleware
   private readonly options: PrefactorAISDKOptions;
   private toolSpanTypes: Record<string, string> | undefined;
   private agentManager: AgentInstanceManager | null = null;
-  private agentLifecycle: { started: boolean } | null = null;
+  private agentLifecycle: AgentLifecycle | null = null;
 
   constructor(options: PrefactorAISDKOptions = {}) {
     this.options = options;
@@ -49,7 +49,7 @@ export class PrefactorAISDK implements PrefactorProvider<LanguageModelMiddleware
         }
       : undefined;
 
-    const agentLifecycle = { started: false };
+    const agentLifecycle: AgentLifecycle = { started: false, run: 0 };
     this.agentLifecycle = agentLifecycle;
 
     return createPrefactorMiddleware(tracer, this.options.middleware, {
@@ -72,6 +72,7 @@ export class PrefactorAISDK implements PrefactorProvider<LanguageModelMiddleware
     }
     if (this.agentLifecycle) {
       this.agentLifecycle.started = false;
+      this.agentLifecycle.run += 1;
     }
   }
 
