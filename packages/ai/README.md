@@ -194,6 +194,45 @@ console.log(result.text);
 await prefactor.shutdown();
 ```
 
+## Stored prompt versions
+
+For a prompt_managed agent, Prefactor stores the agent's system prompt, first user message and tool descriptions as prompt versions. Call `agentPrompt()` at the start of each run, before the first model call. It registers the run and resolves with the prompt version Prefactor gives it.
+
+```typescript
+import { generateText, wrapLanguageModel } from 'ai';
+
+const prompt = await prefactor.agentPrompt();
+
+const result = await generateText({
+  model: wrapLanguageModel({ model: anthropic('claude-sonnet-4-5'), middleware: prefactor.getMiddleware() }),
+  system: prompt.systemPrompt ?? mySystemPrompt,
+  prompt: prompt.userMessage ?? myUserMessage,
+  tools: prompt.tools(tools),
+});
+
+// Between runs in a long-running process, so the next run registers again
+// and picks up a newer prompt version.
+prefactor.finishCurrentRun();
+```
+
+- `systemPrompt` and `userMessage` are the stored values, or `null` when the prompt version doesn't have them. For an agent that isn't prompt_managed, there is no prompt version and both are `null`.
+- `prompt.tools(tools)` returns copies of your tools with the stored tool and top-level parameter descriptions applied, matched by name. Anything without a stored description keeps its description in code. Without a prompt version, it returns your tools unchanged.
+- The SDK has no built-in fallback prompts. If `agentPrompt()` rejects, we recommend that you don't run the agent, because it doesn't have its current prompt. It rejects with `AgentPromptVersionMissingError` when the agent's environment has no prompt version, and with `AgentPromptLoadError` for any other failure, such as when Prefactor can't be reached. `AgentPromptVersionMissingError` extends `AgentPromptLoadError`, and both are exported from `@prefactor/core`.
+- If you choose to run the agent anyway, catch the error and use your own prompt:
+
+```typescript
+import { AgentPromptLoadError } from '@prefactor/core';
+
+let systemPrompt = mySystemPrompt;
+try {
+  const prompt = await prefactor.agentPrompt();
+  systemPrompt = prompt.systemPrompt ?? mySystemPrompt;
+} catch (error) {
+  if (!(error instanceof AgentPromptLoadError)) throw error;
+  console.warn('Running with the prompt in code:', error.message);
+}
+```
+
 ## Graceful Shutdown
 
 Always call `prefactor.shutdown()` before your application exits to ensure all pending spans are flushed:
@@ -219,8 +258,9 @@ process.on('SIGTERM', async () => {
 
 ## Requirements
 
-- Node.js >= 22.0.0
-- AI SDK ^4.0.0 || ^5.0.0 || ^6.0.0 || ^7.0.0
+- Node.js >= 22.12.0
+- AI SDK ^6.0.0 || ^7.0.0
+- `@prefactor/core` ^1.4.0
 
 ## License
 
