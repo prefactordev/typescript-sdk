@@ -69,7 +69,7 @@ describe('applyAiToolDescriptions', () => {
 
     const unchanged = applyAiToolDescriptions(codeTools, {});
     const applied = applyAiToolDescriptions(codeTools, {
-      constructor: { description: 'Stored.', parameters: {} },
+      constructor: { description: 'Stored.', parameters: { unrelated: 'Unused' } },
     });
     const json = (await asSchema(applied.constructor.inputSchema).jsonSchema) as {
       properties: Record<string, { description?: unknown }>;
