@@ -5,9 +5,15 @@ import type {
   PrefactorTransportOperation,
 } from '../errors.js';
 import { PrefactorFatalError, PrefactorShutdownError } from '../errors.js';
+import {
+  type AgentPromptVersion,
+  parseAgentPromptVersion,
+  promptVersionMissingError,
+} from '../prompt/agent-prompt.js';
 import type {
   AgentFinishAction,
   AgentRecordQualityAction,
+  AgentRegisterAction,
   AgentStartAction,
   SpanEndAction,
   SpanFinishAction,
@@ -91,6 +97,10 @@ export interface Transport {
 
   startAgentInstance(options?: AgentInstanceOptions): void;
 
+  /**
+   * Finishes the current run's agent instance. Does nothing when no register,
+   * start or span was queued since the last finish.
+   */
   finishAgentInstance(): void;
 
   /**
@@ -112,6 +122,13 @@ export interface Transport {
   getHttpRequester(): HttpRequester;
 
   validateToken(): Promise<void>;
+
+  /**
+   * Registers the next agent instance, if it is not registered yet, and
+   * returns the prompt version Prefactor gave it. Queued behind earlier work,
+   * so a run finished just before gets its own instance.
+   */
+  registerAgentInstance?(): Promise<AgentPromptVersion | null>;
 }
 
 export type FinishSpanOptions = {
@@ -146,8 +163,22 @@ export class HttpTransport implements Transport {
   private latestAgentIdentifier: string | undefined;
   private schemaRevision = 0;
   private agentInstanceId: string | null = null;
+  private agentInstanceStarted = false;
+  /**
+   * True from a queued register, start or span until the next queued finish.
+   * A finish is queued only while it is true, so each run gets one finish.
+   */
+  private agentRunQueued = false;
+  /**
+   * True after `registerAgentInstance()` failed, until the run's finish or the
+   * next registration. The run's start, spans and quality are dropped.
+   */
+  private agentRunUntraced = false;
+  private readonly untracedSpanIds = new Set<string>();
   private currentAgentRegisterIdempotencyKey: string | null = null;
   private agentPurpose: 'live' | 'smoke_test' | 'eval' | undefined;
+  private agentPromptVersion: AgentPromptVersion | null = null;
+  private registeredAgentOptions: AgentInstanceOptions = {};
   private spanIdMap = new Map<string, string>();
   private pendingFinishes = new Map<string, SpanFinishAction>();
   private pendingChildren = new Map<string, SpanEndAction[]>();
@@ -199,6 +230,8 @@ export class HttpTransport implements Transport {
       this.requiresNewAgentIdentifier = true;
       this.previousAgentIdentifier = this.latestAgentIdentifier ?? this.config.agentIdentifier;
       this.agentInstanceId = null;
+      this.agentInstanceStarted = false;
+      this.agentPromptVersion = null;
       this.currentAgentRegisterIdempotencyKey = null;
       this.cancelScheduledRetriesForOperation('agent_start');
       this.clearTransientFailuresForOperation('agent_start');
@@ -214,6 +247,7 @@ export class HttpTransport implements Transport {
     this.assertUsable('agent_start');
     this.assertSchemaIdentifier(options?.agentIdentifier);
     this.latestAgentIdentifier = options?.agentIdentifier ?? this.latestAgentIdentifier;
+    this.agentRunQueued = true;
     this.enqueue({
       type: 'agent_start',
       options,
@@ -229,6 +263,12 @@ export class HttpTransport implements Transport {
     }
 
     this.assertUsable('agent_finish');
+    // Without a queued run there is no instance to finish, or a finish is
+    // already queued for it.
+    if (!this.agentRunQueued) {
+      return;
+    }
+    this.agentRunQueued = false;
     this.enqueue({
       type: 'agent_finish',
       idempotencyKey: createActionIdempotencyKey(),
@@ -261,6 +301,8 @@ export class HttpTransport implements Transport {
 
   emit(span: Span): void {
     this.assertUsable('span_create');
+    // A span registers an instance when there isn't one, so it needs a finish.
+    this.agentRunQueued = true;
     this.enqueue({
       type: 'span_end',
       span,
@@ -300,6 +342,21 @@ export class HttpTransport implements Transport {
 
   getAgentInstanceId(): string | null {
     return this.agentInstanceId;
+  }
+
+  /**
+   * Registers the next agent instance, if it is not registered yet, and
+   * returns the prompt version Prefactor gave it, or `null` when the run is
+   * not prompt_managed.
+   *
+   * @throws {AgentPromptVersionMissingError} When the run is prompt_managed and the agent's environment has no prompt version.
+   */
+  async registerAgentInstance(): Promise<AgentPromptVersion | null> {
+    this.assertUsable('agent_register');
+    this.agentRunQueued = true;
+    return new Promise<AgentPromptVersion | null>((resolve, reject) => {
+      this.enqueue({ type: 'agent_register', resolve, reject });
+    });
   }
 
   getHttpRequester(): HttpRequester {
@@ -375,6 +432,7 @@ export class HttpTransport implements Transport {
 
     this.pendingFinishes.clear();
     this.pendingChildren.clear();
+    this.untracedSpanIds.clear();
 
     if (
       details.droppedAfterClose > 0 ||
@@ -422,10 +480,16 @@ export class HttpTransport implements Transport {
     // Once the transport is fatal, queued follow-up work should be ignored rather than
     // generating secondary partial-telemetry noise.
     if (this.fatalError) {
+      if (action.type === 'agent_register') {
+        action.reject(this.fatalError);
+      }
       return;
     }
 
     switch (action.type) {
+      case 'agent_register':
+        await this.processAgentRegister(action);
+        return;
       case 'agent_start':
         await this.processAgentStart(action);
         return;
@@ -445,6 +509,11 @@ export class HttpTransport implements Transport {
   };
 
   private async processAgentStart(action: AgentStartAction): Promise<void> {
+    if (this.agentRunUntraced) {
+      this.recordActionSuccess(action);
+      return;
+    }
+
     if (this.isStaleAgentStartAction(action)) {
       logger.warn(
         `Dropping stale agent_start action for schema revision ${action.schemaRevision}; current revision is ${this.schemaRevision}`
@@ -461,7 +530,29 @@ export class HttpTransport implements Transport {
     }
   }
 
+  private async processAgentRegister(action: AgentRegisterAction): Promise<void> {
+    this.agentRunUntraced = false;
+    try {
+      await this.ensureAgentRegistered();
+      action.resolve(this.agentPromptVersion);
+    } catch (error) {
+      // An app may catch the error and run anyway. Registering again for that
+      // run would most likely fail the same way and make the transport fatal,
+      // so the run isn't recorded. The next registration uses a new key.
+      this.agentRunUntraced = true;
+      this.currentAgentRegisterIdempotencyKey = null;
+      logger.warn('Prefactor could not register this run, so it will not record it.');
+      action.reject(promptVersionMissingError(error) ?? error);
+    }
+  }
+
   private async processAgentFinish(action: AgentFinishAction): Promise<void> {
+    if (this.agentRunUntraced) {
+      this.agentRunUntraced = false;
+      this.recordActionSuccess(action);
+      return;
+    }
+
     try {
       await this.finishAgentInstanceHttp(action);
       this.recordActionSuccess(action);
@@ -471,6 +562,11 @@ export class HttpTransport implements Transport {
   }
 
   private async processAgentRecordQuality(action: AgentRecordQualityAction): Promise<void> {
+    if (this.agentRunUntraced) {
+      this.recordActionSuccess(action);
+      return;
+    }
+
     try {
       await this.recordQualityHttp(action);
       this.recordActionSuccess(action);
@@ -488,6 +584,10 @@ export class HttpTransport implements Transport {
   }
 
   private async processSpanFinish(action: SpanFinishAction): Promise<void> {
+    if (this.untracedSpanIds.delete(action.spanId)) {
+      return;
+    }
+
     if (!this.spanIdMap.has(action.spanId)) {
       this.pendingFinishes.set(action.spanId, action);
       return;
@@ -906,6 +1006,7 @@ export class HttpTransport implements Transport {
     if (this.config.agentIdentifier) {
       payload.agent_version = {
         external_identifier: this.config.agentIdentifier,
+        execution_mode: this.config.executionMode ?? 'remote',
         name: this.config.agentName || 'Agent',
         description: this.config.agentDescription || '',
         runtime_environment: buildRuntimeEnvironment(this.sdkHeaderEntry),
@@ -948,11 +1049,34 @@ export class HttpTransport implements Transport {
       );
     }
 
+    const agentPromptVersion = parseAgentPromptVersion(data.agent_prompt_version);
+    if (agentPromptVersion === undefined) {
+      throw new PrefactorFatalError(
+        'contract',
+        'Prefactor agent registration response had an unreadable agent_prompt_version.',
+        {
+          operation: 'agent_register',
+          responseBody: data,
+          consecutiveFailures: 1,
+        }
+      );
+    }
+
     this.agentInstanceId = backendAgentInstanceId;
+    this.agentInstanceStarted = false;
+    this.agentPromptVersion = agentPromptVersion;
+    this.registeredAgentOptions = {
+      agentId: this.config.agentId,
+      agentIdentifier: this.config.agentIdentifier,
+      agentName: this.config.agentName,
+      agentDescription: this.config.agentDescription,
+      purpose: this.agentPurpose,
+    };
     this.currentAgentRegisterIdempotencyKey = null;
   }
 
   private async startAgentInstanceHttp(action: AgentStartAction): Promise<void> {
+    this.warnAboutIgnoredStartOptions(action.options);
     if (action.options?.agentId !== undefined) {
       this.config.agentId = action.options.agentId;
     }
@@ -982,6 +1106,35 @@ export class HttpTransport implements Transport {
     await this.agentInstanceClient.start(this.agentInstanceId, {
       idempotency_key: action.idempotencyKey,
     });
+    this.agentInstanceStarted = true;
+  }
+
+  /**
+   * Warns when an instance registered before it started, for example by
+   * `registerAgentInstance()`, and the start options differ from those it
+   * registered with. They are kept for the next run's registration, but
+   * this run has already registered, so they don't apply to it.
+   */
+  private warnAboutIgnoredStartOptions(options: AgentInstanceOptions | undefined): void {
+    if (!this.agentInstanceId || !options) {
+      return;
+    }
+
+    const keys = [
+      'agentId',
+      'agentIdentifier',
+      'agentName',
+      'agentDescription',
+      'purpose',
+    ] as const;
+    const ignored = keys.filter(
+      (key) => options[key] !== undefined && options[key] !== this.registeredAgentOptions[key]
+    );
+    if (ignored.length > 0) {
+      logger.warn(
+        `Agent instance ${this.agentInstanceId} was already registered, so these start options apply from the next run, not this one: ${ignored.join(', ')}.`
+      );
+    }
   }
 
   private async finishAgentInstanceHttp(action: AgentFinishAction): Promise<void> {
@@ -991,8 +1144,10 @@ export class HttpTransport implements Transport {
     }
 
     try {
+      // Prefactor accepts only status cancelled for an instance that never started.
       await this.agentInstanceClient.finish(this.agentInstanceId, {
         idempotency_key: action.idempotencyKey,
+        ...(this.agentInstanceStarted ? {} : { status: 'cancelled' as const }),
       });
     } catch (error) {
       // 409 means the instance is already in a terminal state (e.g. terminated).
@@ -1007,6 +1162,8 @@ export class HttpTransport implements Transport {
     }
 
     this.agentInstanceId = null;
+    this.agentInstanceStarted = false;
+    this.agentPromptVersion = null;
     this.currentAgentRegisterIdempotencyKey = null;
   }
 
@@ -1024,6 +1181,17 @@ export class HttpTransport implements Transport {
   }
 
   private async sendSpan(action: SpanEndAction): Promise<void> {
+    const { spanId, parentSpanId } = action.span;
+    if (
+      (!this.agentInstanceId && this.agentRunUntraced) ||
+      (parentSpanId && this.untracedSpanIds.has(parentSpanId))
+    ) {
+      // Remembered so the span's finish and its children are dropped too.
+      this.untracedSpanIds.add(spanId);
+      this.pendingFinishes.delete(spanId);
+      return;
+    }
+
     if (!this.agentInstanceId) {
       try {
         await this.ensureAgentRegistered();
@@ -1138,6 +1306,8 @@ function createActionIdempotencyKey(): string {
 
 function operationForAction(action: TransportAction): PrefactorTransportOperation {
   switch (action.type) {
+    case 'agent_register':
+      return 'agent_register';
     case 'agent_start':
       return 'agent_start';
     case 'agent_finish':

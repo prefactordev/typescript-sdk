@@ -20,7 +20,7 @@ import {
   type Tracer,
   withSpan as withCoreSpan,
 } from '@prefactor/core';
-import { createPrefactorMiddleware } from './middleware.js';
+import { type AgentLifecycle, createPrefactorMiddleware } from './middleware.js';
 import { DEFAULT_AI_AGENT_SCHEMA, normalizeAgentSchema } from './schema.js';
 import type { MiddlewareConfig } from './types.js';
 import { PACKAGE_NAME, PACKAGE_VERSION } from './version.js';
@@ -31,7 +31,7 @@ const AI_SDK_HEADER_ENTRY = `${PACKAGE_NAME}@${PACKAGE_VERSION}`;
 /** Global Prefactor tracer instance. */
 let globalTracer: Tracer | null = null;
 let globalCore: CoreRuntime | null = null;
-let agentLifecycle: { started: boolean } | null = null;
+let agentLifecycle: AgentLifecycle | null = null;
 
 /** Global middleware instance. */
 let globalMiddleware: ReturnType<typeof createPrefactorMiddleware> | null = null;
@@ -163,7 +163,7 @@ export function init(
         agentDescription: finalConfig.httpConfig.agentDescription,
       }
     : undefined;
-  agentLifecycle = { started: false };
+  agentLifecycle = { started: false, run: 0 };
 
   // Create the middleware
   globalMiddleware = createPrefactorMiddleware(core.tracer, middlewareConfig, {

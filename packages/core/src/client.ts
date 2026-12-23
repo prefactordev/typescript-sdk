@@ -4,6 +4,12 @@ import { createConfig } from './config.js';
 import type { CoreRuntime } from './create-core.js';
 import { createCore } from './create-core.js';
 import type { TerminationMonitor } from './monitoring/termination-monitor.js';
+import {
+  AgentPrompt,
+  AgentPromptLoadError,
+  AgentPromptVersionMissingError,
+  type ToolDescriptionApplier,
+} from './prompt/agent-prompt.js';
 import type { Tracer } from './tracing/tracer.js';
 import { withSpan as coreWithSpan } from './tracing/with-span.js';
 import { configureLogging } from './utils/logging.js';
@@ -52,8 +58,9 @@ export interface PrefactorProvider<TMiddleware = MiddlewareLike> {
    */
   shutdown?: () => void | Promise<void>;
   /**
-   * Optional hook called between agent runs to reset per-run middleware state
-   * (e.g. finish the current agent instance and clear instance-started flags).
+   * Optional hook called between agent runs to reset per-run middleware state,
+   * such as instance-started flags. `finishCurrentRun()` finishes the current
+   * agent instance after calling it.
    */
   resetForNextRun?: () => void;
   /**
@@ -77,6 +84,10 @@ export interface PrefactorProvider<TMiddleware = MiddlewareLike> {
    * @returns Agent schema object, or `undefined` when no default is available.
    */
   getDefaultAgentSchema?: () => Record<string, unknown> | undefined;
+  /**
+   * Returns copies of integration-specific tools with stored descriptions applied.
+   */
+  applyToolDescriptions?: ToolDescriptionApplier;
 }
 
 let prefactorClient: PrefactorClient<MiddlewareLike> | null = null;
@@ -102,6 +113,48 @@ export class PrefactorClient<TMiddleware = MiddlewareLike> {
     this.core = core;
     this.middleware = middleware;
     this.provider = provider;
+  }
+
+  /**
+   * Registers this run with Prefactor and returns the agent's stored prompt
+   * version. Call it at the start of each run, before the first model call,
+   * and call `finishCurrentRun()` between runs so the next run registers again
+   * and picks up a newer prompt version.
+   *
+   * When `httpConfig.executionMode` is `'prompt_managed'`, Prefactor returns
+   * the current prompt version of the agent's deployment and records it on
+   * the run. With the default `'remote'`, the result has no prompt version
+   * and every value is `null`.
+   *
+   * If this rejects, don't run the agent: it doesn't have its current prompt.
+   * To run it anyway, catch the error and use your own prompt. The run won't
+   * be recorded: the SDK drops that run's spans, and nothing fails later
+   * because of it.
+   *
+   * Once the transport has stopped after a fatal error, every later call
+   * rejects, with that `PrefactorFatalError` as the `cause`, until the
+   * process restarts.
+   *
+   * @returns The stored prompt version for this run.
+   * @throws {AgentPromptVersionMissingError} When `executionMode` is `'prompt_managed'` and the agent's environment has no prompt version.
+   * @throws {AgentPromptLoadError} When the prompt can't be loaded for any other reason, such as a network or server error.
+   */
+  async agentPrompt(): Promise<AgentPrompt> {
+    try {
+      const promptVersion = await this.core.agentManager.registerInstance();
+      return new AgentPrompt(
+        promptVersion,
+        this.provider.applyToolDescriptions?.bind(this.provider)
+      );
+    } catch (error) {
+      if (error instanceof AgentPromptVersionMissingError) {
+        throw error;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      throw new AgentPromptLoadError(`Could not load the agent prompt from Prefactor: ${message}`, {
+        cause: error,
+      });
+    }
   }
 
   /**
@@ -134,17 +187,16 @@ export class PrefactorClient<TMiddleware = MiddlewareLike> {
    * Ends the current agent run and resets the termination monitor for the next
    * run. Call this between runs in a long-running service loop.
    *
-   * Finishes the active agent instance (if any), resets the termination monitor
-   * so a fresh AbortSignal is available, and invokes the provider's
-   * `resetForNextRun` hook to clear any per-run middleware state.
+   * Invokes the provider's `resetForNextRun` hook to clear any per-run
+   * middleware state, then finishes the current agent instance. That includes
+   * an instance that `agentPrompt()` registered, or is still registering,
+   * when the run made no model call. Finally it resets the termination
+   * monitor so a fresh AbortSignal is available.
    */
   finishCurrentRun(): void {
     try {
-      if (this.provider.resetForNextRun) {
-        this.provider.resetForNextRun();
-      } else if (this.core.agentManager.getAgentInstanceId()) {
-        this.core.agentManager.finishInstance();
-      }
+      this.provider.resetForNextRun?.();
+      this.core.agentManager.finishInstance();
     } finally {
       this.core.terminationMonitor.reset();
     }

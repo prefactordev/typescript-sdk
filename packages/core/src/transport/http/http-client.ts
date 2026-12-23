@@ -51,6 +51,7 @@ export type ApiError =
         | 'invalid_value'
         | 'required_value'
         | 'idempotency_key_already_used'
+        | 'agent_prompt_version_missing'
         | 'temporarily_unavailable';
       message: string;
       status: 'error';

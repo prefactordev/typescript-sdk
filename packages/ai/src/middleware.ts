@@ -84,16 +84,30 @@ function runWithTimeout<T>(
   });
 }
 
+/**
+ * Tracks the agent instance shared by every model call. `run` changes each
+ * time an instance finishes, so a call can tell whether it belongs to the
+ * current instance.
+ * @internal
+ */
+export type AgentLifecycle = { started: boolean; run: number };
+
+/**
+ * Finishes the current agent instance after a failed model call, unless the
+ * call belongs to an earlier run whose instance has already finished.
+ */
 function markAgentDead(
   agentManager: AgentInstanceManager | undefined,
-  agentLifecycle: { started: boolean }
+  agentLifecycle: AgentLifecycle,
+  callRun: number
 ): void {
-  if (!agentManager || !agentLifecycle.started) {
+  if (!agentManager || !agentLifecycle.started || agentLifecycle.run !== callRun) {
     return;
   }
 
   agentManager.finishInstance();
   agentLifecycle.started = false;
+  agentLifecycle.run += 1;
 }
 
 function createToolCaptureState(): ToolCaptureState {
@@ -658,14 +672,14 @@ export function createPrefactorMiddleware(
   coreOptions?: {
     agentManager: AgentInstanceManager;
     agentInfo?: Parameters<AgentInstanceManager['startInstance']>[0];
-    agentLifecycle?: { started: boolean };
+    agentLifecycle?: AgentLifecycle;
     deadTimeoutMs?: number;
     toolSpanTypes?: Record<string, string>;
   }
 ): LanguageModelMiddleware {
   const agentManager = coreOptions?.agentManager;
   const agentInfo = coreOptions?.agentInfo;
-  const agentLifecycle = coreOptions?.agentLifecycle ?? { started: false };
+  const agentLifecycle = coreOptions?.agentLifecycle ?? { started: false, run: 0 };
   const deadTimeoutMs = coreOptions?.deadTimeoutMs ?? AGENT_DEAD_TIMEOUT_MS;
   const toolSpanTypes = coreOptions?.toolSpanTypes;
 
@@ -687,6 +701,7 @@ export function createPrefactorMiddleware(
      */
     wrapGenerate: async ({ doGenerate, params, model }) => {
       await ensureAgentInstanceStarted();
+      const callRun = agentLifecycle.run;
 
       // Use existing context when available; otherwise the LLM span becomes root
       const parentSpan = SpanContext.getCurrent();
@@ -727,7 +742,7 @@ export function createPrefactorMiddleware(
         // End the span with error
         const normalizedError = toError(error);
         tracer.endSpan(span, { error: normalizedError });
-        markAgentDead(agentManager, agentLifecycle);
+        markAgentDead(agentManager, agentLifecycle, callRun);
         throw error;
       }
     },
@@ -737,6 +752,7 @@ export function createPrefactorMiddleware(
      */
     wrapStream: async ({ doStream, params, model }) => {
       await ensureAgentInstanceStarted();
+      const callRun = agentLifecycle.run;
 
       // Use existing context when available; otherwise the LLM span becomes root
       const parentSpan = SpanContext.getCurrent();
@@ -777,7 +793,7 @@ export function createPrefactorMiddleware(
         // End the span with error
         const normalizedError = toError(error);
         tracer.endSpan(span, { error: normalizedError });
-        markAgentDead(agentManager, agentLifecycle);
+        markAgentDead(agentManager, agentLifecycle, callRun);
         throw error;
       }
     },

@@ -1,9 +1,16 @@
-import type { AgentInstanceManager, Config, PrefactorProvider, Tracer } from '@prefactor/core';
-import { createPrefactorMiddleware } from './middleware.js';
+import type {
+  AgentInstanceManager,
+  Config,
+  PrefactorProvider,
+  ToolDescription,
+  Tracer,
+} from '@prefactor/core';
+import { type AgentLifecycle, createPrefactorMiddleware } from './middleware.js';
 import {
   DEFAULT_AI_AGENT_SCHEMA as DEFAULT_AI_AGENT_SCHEMA_BASE,
   normalizeAgentSchema,
 } from './schema.js';
+import { applyAiToolDescriptions } from './tool-descriptions.js';
 import type { LanguageModelMiddleware, MiddlewareConfig } from './types.js';
 import { PACKAGE_NAME, PACKAGE_VERSION } from './version.js';
 
@@ -19,7 +26,7 @@ export class PrefactorAISDK implements PrefactorProvider<LanguageModelMiddleware
   private readonly options: PrefactorAISDKOptions;
   private toolSpanTypes: Record<string, string> | undefined;
   private agentManager: AgentInstanceManager | null = null;
-  private agentLifecycle: { started: boolean } | null = null;
+  private agentLifecycle: AgentLifecycle | null = null;
 
   constructor(options: PrefactorAISDKOptions = {}) {
     this.options = options;
@@ -42,7 +49,7 @@ export class PrefactorAISDK implements PrefactorProvider<LanguageModelMiddleware
         }
       : undefined;
 
-    const agentLifecycle = { started: false };
+    const agentLifecycle: AgentLifecycle = { started: false, run: 0 };
     this.agentLifecycle = agentLifecycle;
 
     return createPrefactorMiddleware(tracer, this.options.middleware, {
@@ -54,11 +61,22 @@ export class PrefactorAISDK implements PrefactorProvider<LanguageModelMiddleware
     });
   }
 
-  shutdown(): void {
-    if (this.agentLifecycle?.started) {
-      this.agentManager?.finishInstance();
+  /**
+   * Clears the started flag so the next model call starts a new agent
+   * instance, and moves the run counter on. Called by
+   * `PrefactorClient.finishCurrentRun()`, which then finishes the current
+   * instance.
+   */
+  resetForNextRun(): void {
+    if (this.agentLifecycle) {
       this.agentLifecycle.started = false;
+      this.agentLifecycle.run += 1;
     }
+  }
+
+  shutdown(): void {
+    this.agentManager?.finishInstance();
+    this.resetForNextRun();
 
     this.agentManager = null;
     this.agentLifecycle = null;
@@ -72,6 +90,13 @@ export class PrefactorAISDK implements PrefactorProvider<LanguageModelMiddleware
     const normalizedSchema = normalizeAgentSchema(agentSchema);
     this.toolSpanTypes = normalizedSchema.toolSpanTypes;
     return normalizedSchema.agentSchema;
+  }
+
+  applyToolDescriptions<TTools>(
+    tools: TTools,
+    descriptions: Record<string, ToolDescription>
+  ): TTools {
+    return applyAiToolDescriptions(tools, descriptions);
   }
 
   getDefaultAgentSchema(): Record<string, unknown> | undefined {

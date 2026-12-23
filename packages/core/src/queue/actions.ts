@@ -1,4 +1,5 @@
 import type { PrefactorTransportOperation } from '../errors.js';
+import type { AgentPromptVersion } from '../prompt/agent-prompt.js';
 import type { Span } from '../tracing/span.js';
 import type {
   AgentInstanceOptions,
@@ -12,6 +13,13 @@ type RetryableActionMetadata = {
   transientKind?: TransientFailureKind;
   /** Operation that scheduled the retry, when it differs from the action queue type. */
   failureOperation?: PrefactorTransportOperation;
+};
+
+/** Registers the next agent instance and settles with its prompt version. */
+export type AgentRegisterAction = {
+  type: 'agent_register';
+  resolve: (agentPromptVersion: AgentPromptVersion | null) => void;
+  reject: (error: unknown) => void;
 };
 
 export type AgentStartAction = {
@@ -45,6 +53,7 @@ export type AgentRecordQualityAction = {
 } & RetryableActionMetadata;
 
 export type TransportAction =
+  | AgentRegisterAction
   | AgentStartAction
   | AgentFinishAction
   | AgentRecordQualityAction
