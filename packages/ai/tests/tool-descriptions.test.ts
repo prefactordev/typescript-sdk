@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { asSchema, tool, zodSchema } from 'ai';
 import { z } from 'zod';
-import { applyAiToolDescriptions } from '../src/tool-descriptions.js';
+import { applyAiToolDescriptions, mergeParameterDescriptions } from '../src/tool-descriptions.js';
 
 const detectBlocked = tool({
   description: 'Finds blocked issues.',
@@ -81,5 +81,32 @@ describe('applyAiToolDescriptions', () => {
       applied.constructor.description,
       json.properties.toString?.description,
     ]).toEqual([constructorTool, detectBlocked, 'Stored.', 'Code text']);
+  });
+
+  test('keeps a tool and a property named __proto__', () => {
+    const codeTools = JSON.parse('{"__proto__": {"description": "Odd tool."}}');
+    const schema = {
+      type: 'object',
+      properties: JSON.parse('{"__proto__": {"type": "string"}, "q": {"type": "string"}}'),
+    };
+
+    const applied = applyAiToolDescriptions(
+      codeTools,
+      JSON.parse('{"__proto__": {"description": "Stored.", "parameters": {}}}')
+    );
+    const merged = mergeParameterDescriptions(schema, JSON.parse('{"__proto__": "New"}'))
+      .properties as Record<string, unknown>;
+
+    expect([
+      Object.keys(applied),
+      Object.getOwnPropertyDescriptor(applied, '__proto__')?.value.description,
+      Object.keys(merged),
+      Object.getOwnPropertyDescriptor(merged, '__proto__')?.value,
+    ]).toEqual([
+      ['__proto__'],
+      'Stored.',
+      ['__proto__', 'q'],
+      { type: 'string', description: 'New' },
+    ]);
   });
 });

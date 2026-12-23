@@ -72,6 +72,21 @@ export class PrefactorMiddleware {
     void state;
   }
 
+  /**
+   * Clears the started flag so the next agent call starts a new agent
+   * instance. `PrefactorClient.finishCurrentRun()` calls this through the
+   * provider, then finishes the current instance itself.
+   */
+  resetForNextRun(): void {
+    this.agentInstanceStarted = false;
+  }
+
+  /**
+   * Finishes the current agent instance. That includes an instance that
+   * `agentPrompt()` registered, or is still registering, when no agent call
+   * started it. The transport only finishes a run it queued, so this is safe
+   * when there is no run.
+   */
   shutdown(): void {
     this.finishAgentInstance();
   }
@@ -321,10 +336,6 @@ export class PrefactorMiddleware {
   }
 
   private finishAgentInstance(): void {
-    if (!this.agentInstanceStarted) {
-      return;
-    }
-
     try {
       this.agentManager.finishInstance();
       this.agentInstanceStarted = false;

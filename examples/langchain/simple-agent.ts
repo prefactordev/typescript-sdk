@@ -8,11 +8,18 @@
  * Prerequisites:
  * - ANTHROPIC_API_KEY environment variable set
  * - PREFACTOR_API_URL, PREFACTOR_API_TOKEN, and PREFACTOR_AGENT_ID for HTTP transport
+ *
+ * Each run loads the agent's prompt with `agentPrompt()`. The client sets
+ * `executionMode: 'prompt_managed'`, so the stored system prompt and tool
+ * descriptions replace the ones in code. When `agentPrompt()` rejects, the example doesn't run the agent and
+ * exits with a non-zero status.
  */
 
+import type { StructuredToolInterface } from '@langchain/core/tools';
+import { toJsonSchema } from '@langchain/core/utils/json_schema';
 import { createAgent, tool } from 'langchain';
 import { z } from 'zod';
-import { init } from '@prefactor/core';
+import { type AgentPrompt, AgentPromptLoadError, init } from '@prefactor/core';
 import { PrefactorLangChain } from '@prefactor/langchain';
 
 function safeEval(expr: string): number {
@@ -98,6 +105,9 @@ const getCurrentTimeTool = tool(
   }
 );
 
+// The prompt in code, used when the prompt version has no system prompt.
+const SYSTEM_PROMPT = 'You are a helpful assistant. Use the available tools to answer questions.';
+
 async function main() {
   // Check for API key
   if (!process.env.ANTHROPIC_API_KEY) {
@@ -119,6 +129,8 @@ async function main() {
       apiToken: process.env.PREFACTOR_API_TOKEN || 'dev-token',
       agentId: process.env.PREFACTOR_AGENT_ID,
       agentIdentifier: 'langchain-v2',
+      // Prefactor only returns a stored prompt version for a prompt_managed run.
+      executionMode: 'prompt_managed',
       agentSchema: {
         external_identifier: 'langchain-tool-schema-example-v2',
         span_schemas: {
@@ -143,92 +155,107 @@ async function main() {
     },
   });
 
+  const examples = [
+    { title: 'Example 1: Getting Current Time', question: 'What is the current date and time?' },
+    { title: 'Example 2: Simple Calculation', question: 'What is 42 multiplied by 17?' },
+  ];
+
   try {
-    // Initialize Prefactor SDK
-    console.log('Initializing Prefactor SDK...');
     console.log('Prefactor middleware initialized');
     console.log();
 
-    await prefactor.withSpan(
-      {
-        name: 'langchain:example-root',
-        spanType: 'custom:example-root',
-        inputs: { example: 'anthropic-agent/simple-agent.ts' },
-      },
-      async () => {
-        // Create tools list
-        const tools = [calculatorTool, getCurrentTimeTool];
-
-        // Create agent using the createAgent API with middleware
-        console.log('Creating agent with createAgent API and Prefactor middleware...');
-        const agent = createAgent({
-          model: 'claude-haiku-4-5-20251001',
-          tools,
-          systemPrompt: 'You are a helpful assistant. Use the available tools to answer questions.',
-          middleware: [prefactor.getMiddleware()],
-        });
-        console.log('Agent created with Prefactor tracing');
-        console.log();
-
-        // Run test interactions
-        console.log('='.repeat(80));
-        console.log('Example 1: Getting Current Time');
-        console.log('='.repeat(80));
-        console.log();
-
-        try {
-          const result1 = await agent.invoke({
-            messages: [{ role: 'user', content: 'What is the current date and time?' }],
-          });
-          console.log('\nAgent Response:');
-          console.log(result1.messages[result1.messages.length - 1].content);
-          console.log();
-        } catch (error) {
-          console.log(`Error in Example 1: ${error instanceof Error ? error.message : String(error)}`);
-          console.log();
-        }
-
-        console.log('='.repeat(80));
-        console.log('Example 2: Simple Calculation');
-        console.log('='.repeat(80));
-        console.log();
-
-        try {
-          const result2 = await agent.invoke({
-            messages: [{ role: 'user', content: 'What is 42 multiplied by 17?' }],
-          });
-          console.log('\nAgent Response:');
-          console.log(result2.messages[result2.messages.length - 1].content);
-          console.log();
-        } catch (error) {
-          console.log(`Error in Example 2: ${error instanceof Error ? error.message : String(error)}`);
-          console.log();
-        }
-
-        console.log('='.repeat(80));
-        console.log('Example Complete!');
-        console.log('='.repeat(80));
-        console.log();
-        console.log('The trace spans have been sent to the Prefactor API.');
-        console.log('You should see spans for:');
-        console.log('  - AGENT: Root agent execution span');
-        console.log('  - LLM: Claude API calls with token usage');
-        console.log('  - TOOL: calculator and get_current_time executions');
-        console.log();
-        console.log('Check parent_span_id fields to see the span hierarchy.');
-        console.log();
-        console.log('Note: This example uses the createAgent API from LangChain v1.');
-        console.log();
+    for (const [index, example] of examples.entries()) {
+      // Each run registers with Prefactor and gets the agent's current prompt version.
+      let prompt: AgentPrompt;
+      try {
+        prompt = await prefactor.agentPrompt();
+      } catch (error) {
+        if (!(error instanceof AgentPromptLoadError)) throw error;
+        // There is no fallback prompt: don't run the agent without its current prompt.
+        console.error(`Not running the agent: ${error.name}: ${error.message}`);
+        process.exitCode = 1;
+        return;
       }
-    );
-  } finally {
-    if (prefactor) {
-      console.log('Flushing pending spans...');
-      await prefactor.shutdown();
-      console.log('Shutdown complete');
+
+      const tools = prompt.tools([calculatorTool, getCurrentTimeTool]);
+      logPrompt(prompt, tools);
+
+      const agent = createAgent({
+        model: 'claude-haiku-4-5-20251001',
+        tools,
+        systemPrompt: prompt.systemPrompt ?? SYSTEM_PROMPT,
+        middleware: [prefactor.getMiddleware()],
+      });
+
+      console.log('='.repeat(80));
+      console.log(example.title);
+      console.log('='.repeat(80));
       console.log();
+
+      await prefactor.withSpan(
+        {
+          name: 'langchain:example-root',
+          spanType: 'custom:example-root',
+          inputs: { example: 'langchain/simple-agent.ts', question: example.question },
+        },
+        async () => {
+          const result = await agent.invoke({
+            messages: [{ role: 'user', content: example.question }],
+          });
+          for (const message of result.messages) {
+            for (const toolCall of (message as { tool_calls?: ToolCall[] }).tool_calls ?? []) {
+              console.log(`Tool call: ${toolCall.name} ${JSON.stringify(toolCall.args)}`);
+            }
+          }
+          console.log('\nAgent Response:');
+          console.log(result.messages[result.messages.length - 1].content);
+          console.log();
+        }
+      );
+
+      if (index < examples.length - 1) {
+        // Finish this run so the next one registers again and picks up a newer prompt version.
+        prefactor.finishCurrentRun();
+      }
+    }
+
+    console.log('='.repeat(80));
+    console.log('Example Complete!');
+    console.log('='.repeat(80));
+    console.log();
+    console.log('The trace spans have been sent to the Prefactor API.');
+    console.log('You should see spans for:');
+    console.log('  - LLM: Claude API calls with token usage');
+    console.log('  - TOOL: calculator and get_current_time executions');
+    console.log();
+  } finally {
+    console.log('Flushing pending spans...');
+    await prefactor.shutdown();
+    console.log('Shutdown complete');
+    console.log();
+  }
+}
+
+type ToolCall = { name: string; args: unknown };
+
+/** Prints the prompt version and the tool descriptions the model will see. */
+function logPrompt(prompt: AgentPrompt, tools: StructuredToolInterface[]): void {
+  console.log(
+    prompt.promptVersionId === null
+      ? 'Prompt version: none (the run is not prompt_managed)'
+      : `Prompt version: ${prompt.promptVersionId} (version ${prompt.versionNumber})`
+  );
+  console.log(`System prompt: ${prompt.systemPrompt ?? SYSTEM_PROMPT}`);
+  for (const tool of tools) {
+    console.log(`Tool ${tool.name}: ${tool.description}`);
+    const schema = toJsonSchema(tool.schema) as {
+      properties?: Record<string, { description?: string }>;
+    };
+    for (const [name, property] of Object.entries(schema.properties ?? {})) {
+      console.log(`  Parameter ${name}: ${property.description ?? '(no description)'}`);
     }
   }
+  console.log();
 }
 
 main().catch((error) => {

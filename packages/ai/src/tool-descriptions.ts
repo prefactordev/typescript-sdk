@@ -24,13 +24,13 @@ export function applyAiToolDescriptions<TTools>(
     return tools;
   }
 
-  const result: JsonObject = {};
-  for (const [name, tool] of Object.entries(tools)) {
-    const description = ownValue(descriptions, name);
-    result[name] = isRecord(tool) && description ? applyDescription(tool, description) : tool;
-  }
-
-  return result as TTools;
+  // `Object.fromEntries` keeps a tool named `__proto__` as an own property.
+  return Object.fromEntries(
+    Object.entries(tools).map(([name, tool]) => {
+      const description = ownValue(descriptions, name);
+      return [name, isRecord(tool) && description ? applyDescription(tool, description) : tool];
+    })
+  ) as TTools;
 }
 
 function applyDescription(tool: JsonObject, stored: ToolDescription): JsonObject {
@@ -68,12 +68,16 @@ export function mergeParameterDescriptions(
     return schema;
   }
 
-  const properties: JsonObject = {};
-  for (const [name, property] of Object.entries(schema.properties)) {
-    const description = ownValue(parameters, name);
-    properties[name] =
-      isRecord(property) && description !== undefined ? { ...property, description } : property;
-  }
+  // `Object.fromEntries` keeps a property named `__proto__` as an own property.
+  const properties = Object.fromEntries(
+    Object.entries(schema.properties).map(([name, property]) => {
+      const description = ownValue(parameters, name);
+      return [
+        name,
+        isRecord(property) && description !== undefined ? { ...property, description } : property,
+      ];
+    })
+  );
 
   return { ...schema, properties };
 }
